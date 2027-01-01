@@ -11,11 +11,13 @@
 #include <Process/Style/Volume.hpp>
 
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/PatternRow.hpp>
 #include <Scenario/Document/Interval/Scenes.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/EntityMapSerialization.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/tools/Bind.hpp>
@@ -700,12 +702,24 @@ void savePattern(JSONReader& r, const Model& from, const Pattern& pattern)
 {
   r.stream.StartObject();
   r.obj["Pattern"] = pattern;
+  r.obj["OriginDocument"]
+      = score::IDocument::copyOrigin(score::IDocument::documentContext(from).document);
+  r.obj["Path"] = score::IDocument::unsafe_path(from).toString();
   r.stream.Key("Lanes");
   r.stream.StartArray();
   for(const auto& lane : from.lanes())
     r.stream.Int(lane.id);
   r.stream.EndArray();
   r.stream.EndObject();
+}
+
+static bool isCopyFrom(const rapidjson::Value& saved, const Model& model)
+{
+  const auto path = saved.FindMember("Path");
+  return path != saved.MemberEnd() && path->value.IsString()
+         && QString::fromUtf8(path->value.GetString())
+                == score::IDocument::unsafe_path(model).toString()
+         && Scenario::copiedFromHere(saved, score::IDocument::documentContext(model));
 }
 
 std::optional<Pattern> loadPattern(const rapidjson::Value& saved, const Model& to)
@@ -723,7 +737,8 @@ std::optional<Pattern> loadPattern(const rapidjson::Value& saved, const Model& t
   std::vector<int32_t> from;
   for(const auto& id : lanes->value.GetArray())
     from.push_back(id.IsInt() ? id.GetInt() : 0);
-  if(!ossia::all_of(from, [&](int32_t id) { return to.lane(id); }))
+  if(!isCopyFrom(saved, to)
+     || !ossia::all_of(from, [&](int32_t id) { return to.lane(id); }))
   {
     const auto& here = to.lanes();
     for(auto& steps : p.lanes)

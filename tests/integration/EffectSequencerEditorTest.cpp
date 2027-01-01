@@ -3341,6 +3341,45 @@ TEST_CASE("Effect sequencer editor: the keys of the clips are for its lanes", "[
   });
 }
 
+TEST_CASE("A copied pattern goes to the lanes at the same places in another sequencer", "[effects][app]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& from = make(*doc);
+    auto& other = make(*doc);
+    for(auto m : {&from, &other})
+      for(int i = 0; i < 2; i++)
+        addLane(*m, -1, laneGraphKey(), {}, dc);
+    setPattern(from, dc, pattern(from, {"1---", "--1-"}));
+    moveLane(from, from.lanes()[1].id, 0, dc);
+    const auto first = from.lanes()[0].id, second = from.lanes()[1].id;
+    // The same ids, in another order
+    REQUIRE(other.lanes()[0].id == second);
+    REQUIRE(other.lanes()[1].id == first);
+
+    JSONReader r;
+    savePattern(r, from, from.pattern());
+    const auto saved = readJson(r.toByteArray());
+    const auto steps = [&](const Pattern& p, int32_t lane) {
+      const auto l = p.find(lane);
+      REQUIRE(l);
+      return l->steps;
+    };
+    const auto there = loadPattern(saved, other);
+    REQUIRE(there);
+    CHECK(steps(*there, other.lanes()[0].id) == steps(from.pattern(), first));
+    CHECK(steps(*there, other.lanes()[1].id) == steps(from.pattern(), second));
+
+    // In the same one they stay with their effects
+    moveLane(from, second, 0, dc);
+    const auto here = loadPattern(saved, from);
+    REQUIRE(here);
+    CHECK(here->lanes == from.pattern().lanes);
+  });
+}
+
 TEST_CASE("Effect sequencer editor: in a node the keys are for its steps", "[effects][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
