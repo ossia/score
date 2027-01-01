@@ -841,6 +841,30 @@ TEST_CASE("A clip follows the quantization of its interval while it plays", "[la
   });
 }
 
+TEST_CASE("A gate released before the score starts does not play on", "[launcher][execution]")
+{
+  inApp([](Fixture& f) {
+    auto& l = f.launcher;
+    auto& a = f.sound(0, 0, 9000);
+    const auto mode = GENERATE(LaunchMode::Gate, LaunchMode::Retrigger);
+    CAPTURE(int(mode));
+    {
+      EditBuilder e{f.ctx};
+      auto pl = a.placement();
+      pl.launch.mode = mode;
+      e.place(a, pl);
+      f.submit<Command::EditClips>(e);
+    }
+    l.setPending({.clip = a.id(), .kind = Launcher::Request::Press});
+    l.setPending({.clip = a.id(), .kind = Launcher::Request::Release});
+    score::test::OfflinePlayback p{*f.doc};
+    gui(*f.doc);
+    p.play(4);
+    gui(*f.doc);
+    CHECK(l.status(a.lane()).playing.has_value() == (mode != LaunchMode::Gate));
+  });
+}
+
 TEST_CASE("The first scene can be added while it plays", "[launcher][execution]")
 {
   inApp([](Fixture& f) {

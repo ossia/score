@@ -258,7 +258,7 @@ void Model::setPending(Request r)
 {
   if(r.kind == Request::StopAll)
     forgetPending();
-  else if(r.kind != Request::Release)
+  else if(r.kind != Request::Release || !m_pending.empty())
     m_pending.emplace_back(std::move(r));
 }
 
