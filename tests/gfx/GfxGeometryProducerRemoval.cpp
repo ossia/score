@@ -80,6 +80,9 @@
 // =============================================================================
 #include "GfxIncrementalCommon.hpp"
 
+#include <span>
+#include <utility>
+
 using namespace score::test::gfx;
 using namespace score::test::gfx::isf;
 using namespace score::test::gfx::incremental;
@@ -430,6 +433,182 @@ TEST_CASE(
   CHECK(near(out.a.at(32, 32), {255, 255, 255, 255}, 6));
   CHECK(colourPublished);
   CHECK(solid_green(out.b));
+}
+
+namespace
+{
+// A fullscreen triangle whose colours are in a buffer with green in the even
+// and blue in the odd elements: how they are read is all that changes.
+struct StridedColourNode final : score::gfx::ProcessNode
+{
+  uint32_t stride{16};
+  uint32_t attributeOffset{0};
+  int64_t inputOffset{0};
+
+  StridedColourNode()
+  {
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+  }
+  score::gfx::NodeRenderer* createRenderer(score::gfx::RenderList&) const
+      noexcept override;
+};
+
+struct StridedColourRenderer final : score::gfx::NodeRenderer
+{
+  const StridedColourNode& node;
+  QRhiBuffer* position{};
+  QRhiBuffer* colour{};
+
+  explicit StridedColourRenderer(const StridedColourNode& n)
+      : NodeRenderer{n}
+      , node{n}
+  {
+  }
+
+  void init(score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res) override
+  {
+    const auto make = [&](std::span<const float> data) {
+      auto* buf = renderer.state.rhi->newBuffer(
+          QRhiBuffer::Static, QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer,
+          data.size_bytes());
+      buf->create();
+      res.uploadStaticBuffer(buf, 0, data.size_bytes(), data.data());
+      return buf;
+    };
+    static constexpr float tri[]{-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
+    static constexpr float colours[]{0, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1,
+                                     0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1};
+    position = make(tri);
+    colour = make(colours);
+    m_initialized = true;
+  }
+  void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*)
+      override
+  {
+  }
+  void runInitialPasses(
+      score::gfx::RenderList& rl, QRhiCommandBuffer&, QRhiResourceUpdateBatch*&,
+      score::gfx::Edge& edge) override
+  {
+    ossia::geometry g;
+    g.vertices = 3;
+    g.topology = ossia::geometry::triangles;
+    g.cull_mode = ossia::geometry::none;
+    g.front_face = ossia::geometry::counter_clockwise;
+    g.buffers.push_back({.data = ossia::geometry::gpu_buffer{position, 48}});
+    g.buffers.push_back({.data = ossia::geometry::gpu_buffer{colour, 96}});
+    g.bindings.push_back({.byte_stride = 16});
+    g.bindings.push_back({.byte_stride = node.stride});
+    g.input.push_back({.buffer = 0, .byte_offset = 0});
+    g.input.push_back({.buffer = 1, .byte_offset = node.inputOffset});
+    for(int i = 0; i < 2; i++)
+    {
+      ossia::geometry::attribute attr;
+      attr.binding = i;
+      attr.location = i;
+      attr.format = ossia::geometry::attribute::float4;
+      attr.semantic = i == 0 ? ossia::attribute_semantic::position
+                             : ossia::attribute_semantic::color0;
+      attr.byte_offset = i == 0 ? 0 : node.attributeOffset;
+      g.attributes.push_back(attr);
+    }
+    ossia::geometry_spec spec;
+    spec.meshes = std::make_shared<ossia::mesh_list>();
+    spec.meshes->meshes.push_back(std::move(g));
+
+    auto* sink = edge.sink;
+    if(auto it = sink->node->renderedNodes.find(&rl);
+       it != sink->node->renderedNodes.end())
+      it->second->process(
+          int(ossia::index_in_container(sink->node->input, sink)), spec, edge.source);
+  }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void runRenderPass(score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&)
+      override
+  {
+  }
+  void release(score::gfx::RenderList& rl) override
+  {
+    for(auto** buf : {&position, &colour})
+      if(auto* b = std::exchange(*buf, nullptr))
+        rl.releaseBuffer(b);
+    m_initialized = false;
+  }
+};
+
+score::gfx::NodeRenderer*
+StridedColourNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new StridedColourRenderer{*this};
+}
+}
+
+TEST_CASE(
+    "a stream copied from a geometry follows the stride and the offsets of its producer",
+    "[gfx][l3][geometry][raster]")
+{
+  // The "Attr stride" of a Buffers to Geometry changed on the same buffer.
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+  const std::string shader = "csf-copyfrom-colour.cs";
+  CAPTURE(shader);
+
+  Shot out;
+  ReadbackImage offsetInBuffer;
+  bool ran = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto producer = std::make_unique<StridedColourNode>();
+    auto& layout = *producer;
+    const int a = p.addNode(std::move(producer));
+    const int c = p.addCsf(corpus(shader.c_str()));
+    const int r
+        = p.addRaster(corpus("raw-raster-basic.vs"), corpus("raw-raster-basic.fs"));
+    const int s0 = p.addSink({64, 64});
+    if(c < 0 || r < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    p.wire(p.nodeGeometryOut(a), p.geometryIn(c, 0));
+    p.wire(p.geometryOut(c, 0), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    const auto show = [&](uint32_t stride, uint32_t attribute, int64_t input) {
+      layout.stride = stride;
+      layout.attributeOffset = attribute;
+      layout.inputOffset = input;
+      p.render(4);
+      return p.readback(s0);
+    };
+    out.a = show(16, 0, 0);
+    out.b = show(32, 0, 0);
+    out.c = show(32, 16, 0);
+    show(32, 0, 0);
+    offsetInBuffer = show(32, 0, 16);
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  INFO(out.error);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  // Green, blue, green: a gradient.
+  REQUIRE(out.a.valid());
+  CHECK_FALSE(uniform_frame(out.a));
+  CHECK(solid(out.b, {0, 255, 0, 255}, 6));
+  CHECK(solid(out.c, {0, 0, 255, 255}, 6));
+  CHECK(solid(offsetInBuffer, {0, 0, 255, 255}, 6));
 }
 
 TEST_CASE(

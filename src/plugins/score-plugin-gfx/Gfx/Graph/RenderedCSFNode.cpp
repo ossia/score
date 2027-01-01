@@ -3503,6 +3503,13 @@ uint64_t RenderedCSFNode::copyFromLayout(const isf::geometry_input& output) cons
       mix(ossia::hash_string(ossia::geometry::display_name(attr)));
       mix(attr.semantic);
       mix(attr.binding);
+      mix(attr.byte_offset);
+    }
+    for(const auto& bind : mesh->bindings)
+    {
+      mix(bind.byte_stride);
+      mix(bind.classification);
+      mix(bind.step_rate);
     }
     for(const auto& in : mesh->input)
     {
