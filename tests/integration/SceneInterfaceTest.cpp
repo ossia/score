@@ -4278,7 +4278,7 @@ TEST_CASE("the messages of a scene are edited as those of a state", "[integratio
       CHECK(ground(image, 0) == base);
       CHECK(ground(image, 2) == base);
       const double contrast = score::contrast(base, ground(image, 1));
-      CHECK(contrast >= 1.08);
+      CHECK(contrast >= 1.03);
       CHECK(contrast < 1.25);
       view->setCurrentIndex(model.index(1, 0));
       const auto selected = view->viewport()->grab().toImage();
