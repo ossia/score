@@ -51,6 +51,8 @@ public:
   QWidget* lanePanel() const noexcept { return m_lanePanel; }
 
 private:
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   bool eventFilter(QObject* watched, QEvent* event) override;
   QWidget* makeLanePanel();
@@ -90,7 +92,8 @@ private:
   QSpinBox* m_rotation{};
   QComboBox* m_combine{};
   QLineEdit* m_name{};
-  Process::ShownPattern::Hold m_nameHeld;
+  //! What plays does not replace the pattern in an editor that is seen
+  Process::ShownPattern::Hold m_held;
   QSpinBox* m_steps{};
   QSpinBox* m_rate{};
   int m_playing{-1};

@@ -318,6 +318,7 @@ public:
       LaneLabels,
       laneLabels READ laneLabels WRITE setLaneLabels NOTIFY laneLabelsChanged, W_Final)
 private:
+  void selectPattern(int n, bool asked);
   void ancestorStartDateChanged() override;
   void ancestorTempoChanged() override;
   void setDurationAndScale(const TimeVal& newDuration) noexcept override;

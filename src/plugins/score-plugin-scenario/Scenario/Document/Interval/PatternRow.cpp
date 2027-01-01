@@ -107,6 +107,8 @@ void PatternTab::paint(
                   Process::Style::instance().EventPending().main.brush.color(), ground, 2.)
             : style.playing(ground);
   paintLaunchSign(p, triangle, sign_color, look, launch);
+  if(look == SceneLook::Playing)
+    Process::GridStyle::played(p, r, 2.);
   p.setRenderHint(QPainter::Antialiasing, true);
   const double sign = signWidth(*this);
   const Process::NumberedLabel label{

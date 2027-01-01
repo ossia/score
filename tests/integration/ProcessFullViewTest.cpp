@@ -752,6 +752,80 @@ TEST_CASE("The pattern sequencer's editor is its full view", "[integration][ui][
   });
 }
 
+namespace
+{
+//! `list`: gives it two patterns; `select`: as a click; `play`: without the engine
+template <typename Model>
+void keepsThePatternShown(
+    score::Document& doc, Model& m, const auto& list, const auto& select,
+    const auto& play)
+{
+  auto& pres = presenterOf(doc);
+  auto& stack = doc.commandStack();
+  const CommandDispatcher<> disp{doc.context().commandStack};
+  disp.submit(list(m));
+  m.showPattern(0);
+  auto& port = *m.patternSelect;
+  port.setValue(1);
+  CHECK(m.shownPattern() == 1);
+  port.setValue(0);
+  CHECK(m.shownPattern() == 0);
+
+  pres.view().view().window()->show();
+  pres.setDisplayedProcess(&m);
+  spin(100);
+  REQUIRE(pres.displayedProcess() == &m);
+  port.setValue(1);
+  CHECK(m.currentPattern() == 1);
+  CHECK(m.shownPattern() == 0);
+  play(m, 1);
+  CHECK(m.shownPattern() == 0);
+  play(m, 0);
+  play(m, 1);
+  CHECK(m.shownPattern() == 0);
+
+  port.setValue(0);
+  const int before = stack.currentIndex();
+  disp.submit(select(m, 1));
+  CHECK(stack.currentIndex() == before + 1);
+  CHECK(m.shownPattern() == 1);
+  stack.undo();
+  CHECK(m.shownPattern() == 0);
+
+  play(m, 0);
+  play(m, 1);
+  CHECK(m.shownPattern() == 0);
+  pres.goUpALevel();
+  spin(100);
+  CHECK(pres.displayedProcess() == nullptr);
+  CHECK(m.shownPattern() == 1);
+  play(m, 0);
+  CHECK(m.shownPattern() == 0);
+}
+}
+
+TEST_CASE(
+    "A full view keeps the pattern that is looked at while another one plays",
+    "[integration][ui][gui][pattern]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    {
+      auto& m = static_cast<Patternist::ProcessModel&>(addProcess(
+          *doc, Metadata<PrettyName_k, Patternist::ProcessModel>::get()));
+      keepsThePatternShown(
+          *doc, m,
+          [](const Patternist::ProcessModel& m) {
+        auto list = m.patterns();
+        list.resize(2, list[0]);
+        return new Patternist::ReplacePatterns{m, list, 0};
+      },
+          [](const auto& m, int n) { return new Patternist::SetCurrentPattern{m, n}; },
+          [](Patternist::ProcessModel& m, int n) { m.setExecPattern(n, -1); });
+    }
+  });
+}
+
 TEST_CASE("The keys of the pattern editor work in its full view", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

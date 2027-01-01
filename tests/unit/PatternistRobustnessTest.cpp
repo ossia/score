@@ -1894,6 +1894,27 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "patternist: the tab of the pattern that plays has a border",
+    "[midi][pattern][ui][tabs]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(const bool shown : {false, true})
+    {
+      CAPTURE(shown);
+      const auto rest = paintedTab({.pattern = 0, .number = 0}, shown);
+      const auto plays = paintedTab(
+          {.pattern = 0, .number = 0, .look = Scenario::SceneLook::Playing}, shown);
+      for(const QPoint p : {QPoint{30, 0}, QPoint{30, 19}, QPoint{0, 10}, QPoint{59, 10}})
+      {
+        CHECK(plays.pixelColor(p) != rest.pixelColor(p));
+        CHECK(plays.pixelColor(p).green() > plays.pixelColor(p).blue());
+      }
+      CHECK(plays.pixelColor(56, 3) == rest.pixelColor(56, 3));
+    }
+  });
+}
+
+TEST_CASE(
     "patternist: a name that is typed goes to the pattern it was typed for",
     "[midi][pattern][ui]")
 {
@@ -1918,7 +1939,12 @@ TEST_CASE(
     name->editingFinished();
     CHECK(r.proc->patterns()[0].name == "Intro");
     CHECK(r.proc->patterns()[1].name == "B");
+    CHECK(r.proc->shownPattern() == 0);
+    CHECK(name->text() == "Intro");
+    // Once the editor is not seen, the others follow what plays
+    r.editor->hide();
     CHECK(r.proc->shownPattern() == 1);
+    r.editor->show();
     CHECK(name->text() == "B");
   });
 }

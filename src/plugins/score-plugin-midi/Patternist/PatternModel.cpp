@@ -217,7 +217,7 @@ void ProcessModel::init()
   // automated value never comes back through here to grow the list.
   connect(
       patternSelect.get(), &Process::ControlInlet::valueChanged, this,
-      [this](const ossia::value& v) { setCurrentPattern(ossia::convert<int>(v)); });
+      [this](const ossia::value& v) { selectPattern(ossia::convert<int>(v), false); });
   m_outlets.push_back(outlet.get());
   m_outlets.push_back(accent.get());
   m_outlets.push_back(slide.get());
@@ -284,6 +284,11 @@ Pattern emptied(Pattern p)
 
 void ProcessModel::setCurrentPattern(int n)
 {
+  selectPattern(n, true);
+}
+
+void ProcessModel::selectPattern(int n, bool asked)
+{
   // The port's own range: a remote-control write reaches setValue without any
   // clamp, and growing the list to meet it would allocate without bound.
   n = std::clamp(n, 0, maxPatterns - 1);
@@ -335,7 +340,7 @@ void ProcessModel::setCurrentPattern(int n)
     currentPatternChanged(n);
     // With the scenes nobody chose it: only its place in the list is another
     if(!Scenario::followsScenes(*patternSelect))
-      showPattern(n);
+      asked ? showPattern(n) : m_shown.follow(n);
   }
 
   // Keep the port on the pattern that is actually current, so that what is

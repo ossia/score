@@ -78,6 +78,9 @@ struct SCORE_LIB_PROCESS_EXPORT GridStyle
   //! in the document: the same line, in gray
   static void
   current(QPainter& p, const QRectF& r, double radius = 0.);
+  //! Of what plays among others like it: the same line, in the color of playback
+  static void
+  played(QPainter& p, const QRectF& r, double radius = 0.);
   //! Around what goes away for what is dropped on it: dashes, which stand for
   //! nothing else
   void replaced(QPainter& p, const QRectF& r) const;

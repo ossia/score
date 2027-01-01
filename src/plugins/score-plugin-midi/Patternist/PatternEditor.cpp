@@ -456,12 +456,7 @@ Editor::Editor(
     m_name->setMaxLength(64);
     m_name->setMinimumWidth(40);
     m_name->setMaximumWidth(120);
-    connect(m_name, &QLineEdit::textEdited, this, [this] {
-      if(m_model && !m_nameHeld)
-        m_nameHeld = m_model->shown().hold();
-    });
     connect(m_name, &QLineEdit::editingFinished, this, [this] {
-      const auto held = std::move(m_nameHeld);
       m_controller->renameTab(m_controller->shownTab(), m_name->text());
     });
     row->addWidget(m_name);
@@ -1034,6 +1029,19 @@ void Editor::addShortcuts()
   });
   add(m_controller->duplicateShortcut, [this] { m_view->duplicateAsked(); });
   add(Qt::Key_F2, [this] { m_view->rename(); });
+}
+
+void Editor::showEvent(QShowEvent* event)
+{
+  if(m_model)
+    m_held = m_model->shown().hold();
+  QWidget::showEvent(event);
+}
+
+void Editor::hideEvent(QHideEvent* event)
+{
+  m_held.reset();
+  QWidget::hideEvent(event);
 }
 
 Editor::~Editor()
