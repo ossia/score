@@ -10,6 +10,7 @@
 
 #include <Process/ApplicationPlugin.hpp>
 #include <Process/Dataflow/AddressAccessorEditWidget.hpp>
+#include <Process/Dataflow/NodeItem.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -84,6 +85,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Explorer.hpp>
+#include <score_test/Mouse.hpp>
 #include <score_test/Process.hpp>
 
 #include <array>
@@ -624,6 +626,46 @@ TEST_CASE("copy, cut, paste and delete act on the selected messages", "[messages
     CHECK(r.presenter->paste());
     CHECK(r.proc->messages().size() == before.size() + 1);
     CHECK(r.proc->lane(address("dev:/copied")));
+  });
+}
+
+TEST_CASE("in a node the edit actions are for its messages", "[messages][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig r{ctx};
+    r.fill();
+    auto* pres
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *r.doc);
+    REQUIRE(pres);
+    if(!score::test::showAndActivate(*pres->view().view().window()))
+      SKIP("the window cannot be activated here");
+
+    auto* root = new QGraphicsRectItem{QRectF{0., 0., 1000., 1000.}};
+    r.scene->addItem(root);
+    auto* node = new Process::NodeItem{
+        *r.proc, pres->context(), TimeVal::fromMsecs(1000.), root};
+    score::test::settle();
+    View* view{};
+    for(auto* item : node->childItems())
+      if(auto* v = dynamic_cast<View*>(item))
+        view = v;
+    REQUIRE(view);
+    REQUIRE(view != r.view);
+    r.view = view;
+    r.click({view->x(r.proc->messages().front().date), View::headerHeight / 2.});
+    REQUIRE(view->selection().size() == 2);
+
+    auto* edited = pres->editedLayer();
+    REQUIRE(edited);
+    CHECK(edited == view->editor());
+    CHECK(edited != r.presenter);
+    CHECK(edited->remove());
+    CHECK(r.proc->messages().size() == 4);
+    // Nothing selected: not the process either
+    CHECK(edited->remove());
+    CHECK(score::test::base_interval(*r.doc).processes.size() == 1);
+    delete root;
   });
 }
 

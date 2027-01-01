@@ -2,9 +2,6 @@
 
 #include <Device/Address/AddressSettings.hpp>
 
-#include <Process/Dataflow/NodeItem.hpp>
-#include <Process/Focus/FocusDispatcher.hpp>
-
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <Automation/AutomationContextMenus.hpp>
@@ -51,16 +48,9 @@ Presenter::Presenter(
   m_view->setTargets(*m_targets);
   putToFront();
 
-  // In a node the menu is opened by the node itself: focusing there too would
-  // open a second one over it
-  const bool inNode = qobject_cast<Process::NodeItem*>(parent);
-  connect(m_view, &View::pressed, this, [this, inNode](QPointF pos) {
+  takeEditActions(*m_view);
+  connect(m_view, &View::pressed, this, [this](QPointF pos) {
     m_cursor = m_view->dateAt(pos.x());
-    if(inNode)
-      return;
-    m_context.context.focusDispatcher.focus(this);
-    m_context.context.selectionStack.pushNewSelection(
-        {const_cast<Process::ProcessModel*>(&m_process)});
   });
   connect(m_view, &View::dropReceived, this, &Presenter::on_drop);
   // Queued: the scene still uses the view once the event is handled, and a
