@@ -143,7 +143,8 @@ TEST_CASE("messages become automations and come back the same", "[messages][auto
           *a.outlet, *fed->inlets().front()});
       CHECK(!a.outlet->cables().empty());
       CHECK(!converts());
-      doc->commandStack().undo();
+      while(doc->commandStack().currentIndex() > before + 1)
+        doc->commandStack().undo();
       CHECK(Recording::canBeMessages(a));
     }
 
