@@ -791,9 +791,13 @@ bool dropSnippetInInterval(
       = chooseSameKindDrop({SameKindDrop::AddInside, SameKindDrop::ReplaceContent});
   if(!self || !drop)
     return true;
-  return insertSnippetInInterval(
-      ctx, interval, nodePos, path,
-      *drop == SameKindDrop::ReplaceContent ? SnippetDrop::Replace : SnippetDrop::Add);
+  if(*drop != SameKindDrop::ReplaceContent)
+    return insertSnippetInInterval(ctx, interval, nodePos, path);
+  QTimer::singleShot(
+      0, const_cast<IntervalModel*>(&interval), [&ctx, &interval, nodePos, path] {
+    insertSnippetInInterval(ctx, interval, nodePos, path, SnippetDrop::Replace);
+  });
+  return true;
 }
 
 bool insertSnippetAfter(
