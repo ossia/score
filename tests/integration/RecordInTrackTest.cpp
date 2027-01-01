@@ -27,6 +27,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -938,6 +939,40 @@ TEST_CASE("Playback starts at the date of the point in a clip which starts later
     spin(300);
     f.engine.execution().request_stop();
     REQUIRE(spin_until([&] { return finished; }));
+  });
+}
+
+TEST_CASE("A take goes where the track plays it back, whatever its offset and loop", "[recording][clips]")
+{
+  inApp([](Fixture& f) {
+    const auto ms = [](double t) { return TimeVal::fromMsecs(t); };
+    struct Case
+    {
+      double offset, loop, start;
+      double at, contentStart, length;
+    };
+    const auto c = GENERATE(
+        Case{0, 0, 2000, 2000, 0, 3000}, Case{1000, 0, 2000, 3000, 0, 3000},
+        Case{1000, 4000, 6000, 3000, 0, 3000}, Case{-3000, 0, 2000, 0, 1000, 2000});
+    CAPTURE(c.offset, c.loop, c.start);
+    f.track->setStartOffset(ms(c.offset));
+    if(c.loop > 0)
+    {
+      f.track->setLoopDuration(ms(c.loop));
+      f.track->setLoops(true);
+    }
+
+    const auto host = f.app.interfaces<Scenario::TakeHostList>().of(*f.track);
+    REQUIRE(host);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+    REQUIRE(host->makeInterval(m, *f.track, {ms(c.start), ms(3000), ms(3000), {}}));
+    m.commit();
+    REQUIRE(f.track->clips.size() == 1);
+    const auto placed = f.track->clips.begin()->placement();
+    CHECK(placed.start == ms(c.at));
+    CHECK(placed.settings.contentStart == ms(c.contentStart));
+    CHECK(placed.settings.length == ms(c.length));
+    CHECK(placed.settings.end != Clips::EndMode::Loop);
   });
 }
 

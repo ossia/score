@@ -38,6 +38,20 @@ const Scenario::IntervalModel* TrackTakes::makeInterval(
   if(take.length <= TimeVal::zero() || take.content <= TimeVal::zero())
     return nullptr;
 
+  // In the dates of the clips, which the offset and the loop of the track move
+  if(track.loops() && track.loopDuration() > TimeVal::zero())
+    take.start.impl %= track.loopDuration().impl;
+  take.start += track.startOffset();
+  // What was played before the first date that a clip can have
+  TimeVal hidden{};
+  if(take.start < TimeVal::zero())
+  {
+    if(take.start + take.length > TimeVal::zero())
+      hidden = TimeVal::zero() - take.start;
+    take.start = TimeVal::zero();
+    take.length = take.length - hidden;
+  }
+
   // Seen above what was there
   int32_t layer = 0;
   for(const auto& clip : track.clips)
@@ -51,8 +65,9 @@ const Scenario::IntervalModel* TrackTakes::makeInterval(
           clip.metadata().setName(take.source);
       });
   auto p = edit.placementOf(track, id);
+  p.settings.contentStart = hidden;
   p.settings.length = take.length;
-  if(take.content < take.length)
+  if(take.content < take.length + hidden)
     p.settings.end = EndMode::Loop;
   p.layer = layer;
   edit.place(track, id, p);
