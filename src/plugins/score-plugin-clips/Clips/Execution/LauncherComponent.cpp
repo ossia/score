@@ -380,16 +380,18 @@ void Component::saveRecorded(const LauncherClip& clip, const Player& p)
     readLog(*r);
     auto& ids = r->ids;
     auto& clips = r->performance.clips;
-    const auto recorded = ossia::find(ids, p.engineId);
     auto save = [&](Performance::Source& s) {
       DataStream::Serializer w{&s.saved};
       w.readFrom(clip);
     };
-    if(recorded != ids.end())
-    {
-      save(clips[recorded - ids.begin()]);
-    }
-    else
+    bool recorded = false;
+    for(std::size_t i = 0; i < ids.size(); i++)
+      if(ids[i] == p.engineId)
+      {
+        save(clips[i]);
+        recorded = true;
+      }
+    if(!recorded)
     {
       // Launched, and not read yet
       ids.push_back(p.engineId);
@@ -1153,20 +1155,27 @@ void Component::readLog(Record& r)
         break;
       case ossia::performance_event::start: {
         close(e.lane, e.time, 0);
-        auto it = ossia::find(ids, e.clip);
-        if(it == ids.end())
-        {
-          const auto id = modelId(e.clip);
-          if(!id)
+        const auto id = modelId(e.clip);
+        // As it is now: it can have been edited since its last launch
+        const auto now = id ? std::optional{process().clips.at(*id).placement()}
+                            : std::nullopt;
+        int source = int(ids.size()) - 1;
+        for(; source >= 0; source--)
+          if(const auto& s = performance.clips[source];
+             ids[source] == e.clip
+             && (!now || !s.saved.isEmpty() || s.placement == *now))
             break;
+        if(source < 0)
+        {
+          if(!now)
+            break;
+          source = int(ids.size());
           ids.push_back(e.clip);
-          it = ids.end() - 1;
-          performance.clips.push_back(
-              {*id, process().clips.at(*id).placement(), {}});
+          performance.clips.push_back({*id, *now, {}});
         }
         open[e.lane] = int(performance.played.size());
         performance.played.push_back(
-            {.clip = int(it - ids.begin()),
+            {.clip = source,
              .lane = Id<Lane>{e.lane},
              .start = time(e.time),
              .position = time(e.position),

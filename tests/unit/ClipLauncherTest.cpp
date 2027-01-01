@@ -1347,6 +1347,52 @@ TEST_CASE("A record has the volume its lane had at each launch", "[launcher][rec
   });
 }
 
+TEST_CASE("A record has the window its clip had at each launch", "[launcher][record]")
+{
+  inApp([](Fixture& f) {
+    auto& l = f.launcher;
+    auto& a = f.sound(0, 0, 9000);
+    const auto setStart = [&](int64_t start) {
+      EditBuilder e{f.ctx};
+      auto pl = a.placement();
+      pl.settings.contentStart = samples(start);
+      e.place(a, pl);
+      f.submit<Command::EditClips>(e);
+    };
+    const bool removed = GENERATE(false, true);
+    CAPTURE(removed);
+    {
+      score::test::OfflinePlayback p{*f.doc};
+      p.play(1);
+      l.setRecording(true);
+      Launcher::launch(l, {.clip = a.id()});
+      p.play(4);
+      gui(*f.doc);
+      setStart(1000);
+      gui(*f.doc);
+      Launcher::launch(l, {.clip = a.id()});
+      p.play(4);
+      gui(*f.doc);
+      if(removed)
+      {
+        EditBuilder e{f.ctx};
+        e.remove(a);
+        f.submit<Command::RemoveClips>(e);
+      }
+      p.play(1);
+      l.setRecording(false);
+      p.play(1);
+      gui(*f.doc);
+      QApplication::processEvents();
+    }
+    REQUIRE(f.tracks().size() == 1);
+    const auto clips = f.tracks()[0]->clipsByDate();
+    REQUIRE(clips.size() == 2);
+    CHECK(clips[0]->clip().settings().contentStart == TimeVal::zero());
+    CHECK(clips[1]->clip().settings().contentStart == samples(1000));
+  });
+}
+
 TEST_CASE("A record right after another one", "[launcher][record]")
 {
   inApp([](Fixture& f) {
