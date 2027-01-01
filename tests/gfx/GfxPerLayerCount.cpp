@@ -5,7 +5,8 @@
 // The writer below draws green into each layer it renders, of a 4-layer array,
 // with "COUNT": "$layers". A reader shows the four layers side by side. With
 // `layers` at 2, layers 2 and 3 are clear; set to 4, they are drawn; back at 2,
-// they are clear again.
+// they are clear again. A count of 0 draws the first layer, as every count
+// below 1 does.
 //
 // Every layer reads the shader's inputs through bindings of its own: the second
 // writer draws the level of an audio input, whose texture comes and goes with
@@ -48,7 +49,7 @@ constexpr const char* kFrag = R"(/*{
   ],
   "EXECUTION_MODEL": { "TYPE": "PER_LAYER", "TARGET": "layered", "COUNT": "$layers" },
   "INPUTS": [
-    { "NAME": "layers", "TYPE": "float", "DEFAULT": 2, "MIN": 1, "MAX": 8 }
+    { "NAME": "layers", "TYPE": "float", "DEFAULT": 2, "MIN": 0, "MAX": 8 }
   ],
   "PIPELINE_STATE": {
     "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none",
@@ -100,7 +101,7 @@ struct Out
 {
   bool skipped{};
   std::string err;
-  std::array<bool, 4> before{}, after{};
+  std::array<bool, 4> before{}, after{}, none{};
   std::array<std::array<uint8_t, 4>, 4> fewer{}, first{};
 };
 }
@@ -180,6 +181,10 @@ TEST_CASE(
     p.render(3);
     std::array<bool, 4> green;
     read(green, out.fewer);
+    setControl(*p.isf(writer), layers, ossia::value{0.f});
+    p.render(3);
+    std::array<std::array<uint8_t, 4>, 4> unused;
+    read(out.none, unused);
   });
   if(out.skipped)
     SKIP("backend unavailable");
@@ -192,6 +197,7 @@ TEST_CASE(
   CHECK_FALSE(out.before[2]);
   CHECK_FALSE(out.before[3]);
   CHECK(out.after == std::array<bool, 4>{true, true, true, true});
+  CHECK(out.none == std::array<bool, 4>{true, false, false, false});
 
   // The layers that are not drawn: nothing in them, before anything drew them
   // and once they are not drawn any more.

@@ -1469,7 +1469,8 @@ struct descriptor
   //                     API). ProcessUBO.passIndex carries the layer
   //                     index. Drives shadow_cascades.frag. An optional
   //                     `count` expression draws only the first
-  //                     min(count, N) layers, evaluated every frame
+  //                     min(count, N) layers, at least one (a count
+  //                     below 1 draws the first), evaluated every frame
   //                     like MANUAL's (shadow_cascades.frag:
   //                     "$COUNT_shadow_cascade_matrices").
   //   "MANUAL"        — N invocations, same RT each time, where N is
