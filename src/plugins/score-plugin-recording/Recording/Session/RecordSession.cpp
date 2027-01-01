@@ -1976,14 +1976,14 @@ bool RecordSession::placePasses(
   const int64_t recorded = passes.back().end - passes.front().start;
   // Side by side in a track: a clip for each pass, where it was played
   const bool clipEach = !loops && hostOf(s).host;
-  if(clipEach)
-  {
-  }
-  else if(auto* hosted = hostedBox(
-         s, macro, passes.front().start, recorded,
-         loops ? passes.front().end - passes.front().start : recorded))
-    base = hosted;
-  else if(m_options.target == RecordOptions::Target::ThisBox
+  auto* hostedAll = clipEach ? nullptr
+                             : hostedBox(
+                                 s, macro, passes.front().start, recorded,
+                                 loops ? passes.front().end - passes.front().start
+                                       : recorded);
+  if(hostedAll)
+    base = hostedAll;
+  else if(!clipEach && m_options.target == RecordOptions::Target::ThisBox
      && (m_options.takesInto || m_options.takesIn || m_options.takesAfter || addressBox))
   {
     if(!macro)
@@ -2011,13 +2011,10 @@ bool RecordSession::placePasses(
     const QString file = whole ? t.file
                                : full.absolutePath() + "/" + full.completeBaseName()
                                      + QStringLiteral("-pass%1.").arg(k + 1) + ext;
-    bool ok = whole;
-    if(whole)
+    bool ok = false;
+    if(s.audio)
     {
-    }
-    else if(s.audio)
-    {
-      ok = writeWavSegment(
+      ok = whole || writeWavSegment(
           t.file, file, frame_of(p.start - t.startDate) + s.latencyFrames, frame_of(len),
           frame_of(rotate), m_options.audioFormat,
           {tempo, s.audio->meterNumerator.load(), s.audio->meterDenominator.load(),
