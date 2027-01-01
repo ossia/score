@@ -647,6 +647,34 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "a compilation that ends after the source was replaced does not replace it again",
+    "[gfx][raytrace][model][editor]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    const Compiler none{{}};
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto* proc
+        = score::test::add_process(*doc, raytrace_pipeline_uuid, fixture("rt-shadow.rt"));
+    if(!proc)
+      SKIP("the Ray Tracing Pipeline process is not built");
+
+    const QString original = source(*proc);
+    const QString newer = original + "\n// newer";
+    const auto commands = doc->commandStack().size();
+    Editor editor{*proc, doc->context()};
+    editor.press(withBias(original));
+    // As a preset loaded meanwhile. The answer comes through the event loop:
+    // not before this.
+    REQUIRE(editor.compiling());
+    REQUIRE(proc->setProperty("source", newer));
+    REQUIRE(score::test::wait_until([&] { return !editor.compiling(); }, 60000));
+    CHECK(source(*proc) == newer);
+    CHECK(doc->commandStack().size() == commands);
+  });
+}
+
 #if !defined(_WIN32)
 TEST_CASE(
     "the interface runs while a ray tracing shader compiles",

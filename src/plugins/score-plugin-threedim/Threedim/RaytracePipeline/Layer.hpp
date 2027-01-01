@@ -28,8 +28,8 @@ struct LanguageSpec
 //
 // "Compile" runs the compiler of the stages, which takes seconds for a large
 // shader: on a worker thread. The source is replaced once it has said yes.
-// Closing the editor does not take the edit back; compiling again, or
-// removing the process, does.
+// Closing the editor does not take the edit back; compiling again, another
+// source in the meantime (a preset, an undo), or removing the process, does.
 class ScriptEditDialog final
     : public Process::ProcessScriptEditDialog<Model, Model::p_source, LanguageSpec>
 {
@@ -70,7 +70,8 @@ public:
     });
 
     auto job = std::make_shared<Compilation>(
-        this, &m_process, m_context, source, *std::move(program), m_cancel);
+        this, &m_process, m_context, m_process.source(), source, *std::move(program),
+        m_cancel);
     score::TaskPool::instance().post([job = std::move(job)]() mutable {
       job->report = compileRaytraceStages(job->program, {}, job->cancel.get());
       auto* app = QCoreApplication::instance();
@@ -94,6 +95,8 @@ private:
     QPointer<const Model> process;
     //! Lives as long as the process.
     const score::DocumentContext& context;
+    //! What the process had when the compilation started.
+    QString replaced;
     QString source;
     ProcessedProgram program;
     std::shared_ptr<std::atomic_bool> cancel;
@@ -110,6 +113,9 @@ private:
       job.dialog->m_cancel.reset();
       job.dialog->setError(0, QString{});
     }
+    // The edit was of a source the process does not have any more.
+    if(process.source() != job.replaced)
+      return;
     if(!process.reportCompilation(job.program, job.report)
        || job.source == process.source())
       return;
