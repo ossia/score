@@ -27,6 +27,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 using namespace score::gfx;
@@ -687,14 +688,43 @@ TEST_CASE(
     Inputs in{{state({branch(10, 1.f)}), state({branch(20, 1.f), branch(21, 6.f)})}};
     IncrementalFlatScene inc;
     REQUIRE(in.update(inc) == Change::Full);
-    // The mesh and the cloud at x = 1 and at x = 6; the rest once.
+    // The mesh, the cloud and the instances at x = 1 and at x = 6; the rest once.
     CHECK(inc.flat().draws.size() == 2);
     CHECK(inc.flat().primitive_clouds.size() == 2);
-    CHECK(inc.flat().instances.size() == 1);
+    REQUIRE(inc.flat().instances.size() == 2);
+    CHECK(inc.flat().instances[0].worldTransform(0, 3) == 1.f);
+    CHECK(inc.flat().instances[1].worldTransform(0, 3) == 6.f);
     CHECK(inc.flat().scene_data.size() == 1);
     CHECK(inc.flat().lightArenaSlots.size() == 1);
     CHECK(inc.flat().cameras.size() == 1);
     requireSame(inc.flat(), in.reference());
+  }
+  SECTION("the same file on two inputs, at two places")
+  {
+    // Two Asset Loaders share what the file was parsed to.
+    const auto file = branch(10, 0.f);
+    const auto at = [&](uint64_t id, float x) {
+      return state({makeNode(
+          id, {ossia::scene_payload{translation(x, 0.f, 0.f)},
+               ossia::scene_payload{file}})});
+    };
+    Inputs in{{at(30, -2.f), at(31, 2.f)}};
+    IncrementalFlatScene inc;
+    REQUIRE(in.update(inc) == Change::Full);
+    CHECK(inc.flat().draws.size() == 2);
+    REQUIRE(inc.flat().instances.size() == 2);
+    CHECK(inc.flat().instances[0].worldTransform(0, 3) == -2.f);
+    CHECK(inc.flat().instances[1].worldTransform(0, 3) == 2.f);
+    requireSame(inc.flat(), in.reference());
+
+    // Moved onto the first one and away again.
+    for(const auto& [x, count] : {std::pair{-2.f, 1u}, std::pair{5.f, 2u}})
+    {
+      in.specs[1].state = at(31, x);
+      in.update(inc);
+      CHECK(inc.flat().instances.size() == count);
+      requireSame(inc.flat(), in.reference());
+    }
   }
   SECTION("the same root on two inputs")
   {

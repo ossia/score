@@ -485,10 +485,10 @@ static InstanceKey makeInstanceKey(const void* p, const QMatrix4x4& m)
 // merge_scenes and SceneGroup already dedup roots, so this only fires on
 // genuinely shared sub-tree references.
 //
-// Nodes, meshes and clouds dedup by (pointer, accumulated world transform) so
-// distinct instances of a shared prototype survive -- see InstanceKey. Lights,
-// cameras, scene_data and instances keep plain pointer dedup: the duplicator
-// path does not multiply them.
+// Nodes, meshes, clouds and instance groups dedup by (pointer, accumulated world
+// transform) so distinct instances of a shared prototype survive -- see
+// InstanceKey. Lights, cameras and scene_data keep plain pointer dedup: the
+// duplicator path does not multiply them.
 struct FlatSceneFragment::WalkScratch
 {
   ossia::hash_set<InstanceKey, InstanceKeyHash> nodes;
@@ -500,10 +500,10 @@ struct FlatSceneFragment::WalkScratch
   // raw_data is null, and is still combined with the world transform.
   ossia::hash_set<InstanceKey, InstanceKeyHash> cloudRawData;
   ossia::hash_set<InstanceKey, InstanceKeyHash> meshes;
+  ossia::hash_set<InstanceKey, InstanceKeyHash> instances;
   ossia::ptr_set<const ossia::light_component*> lights;
   ossia::ptr_set<const ossia::camera_component*> cameras;
   ossia::ptr_set<const ossia::scene_data*> sceneData;
-  ossia::ptr_set<const ossia::instance_component*> instances;
 
   void clear()
   {
@@ -854,7 +854,8 @@ struct FlattenVisitor
     {
       // GPU-instanced mesh: collect — the ScenePreprocessor emits one DrawCall with
       // instances=instance_count and forwards the instance SSBOs.
-      if(!*inst || !seen.instances.insert(inst->get()).second)
+      if(!*inst
+         || !seen.instances.insert(makeInstanceKey(inst->get(), parentWorld)).second)
       {
       }
       else if(retransform)
@@ -1676,7 +1677,7 @@ static bool sharePayloads(std::span<const FlatSceneFragment* const> fragments) n
 }
 
 // The walk of the merged scene keeps one entry per payload reached under one
-// world transform (meshes, clouds) or at all (instances, scene_data), also
+// world transform (meshes, clouds, instances) or at all (scene_data), also
 // when two inputs reach it. An input's own walk has done so within the input.
 // True when no payload is reached by two inputs: `out` then holds every entry
 // of every fragment.
@@ -1732,7 +1733,7 @@ static bool appendDrawables(
       if(!placed.contains(cloudKey(d)))
         out.primitive_clouds.push_back(d);
     for(const auto& id : f.instances)
-      if(unique.insert(id.instance.get()).second)
+      if(!placed.contains(makeInstanceKey(id.instance.get(), id.worldTransform)))
         out.instances.push_back(id);
     for(const auto& sd : f.scene_data)
       if(unique.insert(sd.get()).second)
@@ -1742,6 +1743,8 @@ static bool appendDrawables(
       placed.insert(makeInstanceKey(frag->drawMeshes[i], f.draws[i].worldTransform));
     for(const auto& d : f.primitive_clouds)
       placed.insert(cloudKey(d));
+    for(const auto& id : f.instances)
+      placed.insert(makeInstanceKey(id.instance.get(), id.worldTransform));
   }
   return false;
 }
