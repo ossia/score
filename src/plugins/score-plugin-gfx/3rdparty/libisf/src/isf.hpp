@@ -1332,11 +1332,15 @@ struct descriptor
   std::vector<std::string> pass_targets;
   bool default_vertex_shader{};
 
-  // RUN_ONCE (compute shaders, and fragment shaders of one pass drawn into
-  // their destination): what the passes write does not depend on the frame.
-  // They run when the shader is set up and after one of its controls changes
-  // or an input image is replaced, and are skipped otherwise. The parser
-  // warns where the key is read and has no effect.
+  // RUN_ONCE (compute shaders, raw raster pipelines drawing into their own
+  // targets, and fragment shaders of one pass drawn into their destination):
+  // what the passes write does not depend on the frame.
+  // They run when the shader is set up and after one of its controls or what
+  // it reads changes: an input image, a buffer or a geometry replaced or
+  // written again, other samples in an audio input. They are skipped
+  // otherwise. A buffer whose writes the renderer cannot tell counts as
+  // written in every frame. The parser warns where the key is read and has no
+  // effect.
   bool run_once{};
 
   // For VSA
@@ -1463,7 +1467,12 @@ struct descriptor
   //                     and copied into the array layer post-pass —
   //                     QRhi 6.11 has no per-layer depth attachment
   //                     API). ProcessUBO.passIndex carries the layer
-  //                     index. Drives shadow_cascades.frag.
+  //                     index. Drives shadow_cascades.frag. An optional
+  //                     `count` expression draws only the first
+  //                     min(count, N) layers, at least one (a count
+  //                     below 1 draws the first), evaluated every frame
+  //                     like MANUAL's (shadow_cascades.frag:
+  //                     "$COUNT_shadow_cascade_matrices").
   //   "MANUAL"        — N invocations, same RT each time, where N is
   //                     evaluated from the `count` expression string
   //                     via the math_expression parser every frame

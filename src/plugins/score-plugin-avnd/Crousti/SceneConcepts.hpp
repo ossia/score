@@ -29,6 +29,12 @@ concept scene_port = requires(T t) {
 template <typename T>
 concept single_cable_port = requires { T::single_cable; };
 
+// halp_flag(source_texture) on a single-cable texture input: an image or video
+// producer hands over its own texture, at its own size, instead of drawing it
+// into the input's render target (Flag::SourceTexture).
+template <typename T>
+concept source_texture_port = requires { T::source_texture; };
+
 // Dirty-flag lexicon mirrors ossia::scene_port::dirt_flags so shader authors
 // can signal fine-grained changes without republishing the whole scene.
 // Users set bits on the halp field's `dirty` member; the upload path clears

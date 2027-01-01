@@ -3,6 +3,9 @@
 
 #include <QDebug>
 
+#include <algorithm>
+#include <mutex>
+#include <string>
 #include <thread>
 #if __has_include(<sys/resource.h>)
 #include <sys/resource.h>
@@ -90,22 +93,31 @@ void ThreadPool::releaseThread()
   }
 }
 
+static int shortTaskThreads() noexcept
+{
+  const int cores = std::thread::hardware_concurrency();
+  if(cores > 8)
+    return 4;
+  else if(cores >= 4)
+    return 2;
+  else
+    return 1;
+}
+
 TaskPool::TaskPool()
+    : TaskPool{shortTaskThreads(), "ossia task"}
+{
+}
+
+TaskPool::TaskPool(int max_n, std::string_view name)
 {
   m_running = true;
-  int max_n = std::thread::hardware_concurrency();
-  if(max_n > 8)
-    max_n = 4;
-  else if(max_n >= 4)
-    max_n = 2;
-  else
-    max_n = 1;
 
   int i = 0;
   for(auto& t : m_threads)
   {
-    t = std::thread{[this, i = i++] {
-      ossia::set_thread_name("ossia task " + std::to_string(i));
+    t = std::thread{[this, name = std::string(name) + ' ' + std::to_string(i++)] {
+      ossia::set_thread_name(name);
       task t{};
       while(m_running)
       {
@@ -146,6 +158,22 @@ TaskPool& TaskPool::instance()
   static std::once_flag init{};
   std::call_once(init, [] { score::AppServices().taskpool.emplace(); });
   return *score::AppServices().taskpool;
+}
+
+int TaskPool::longTaskThreads() noexcept
+{
+  // A quarter of the cores: the rest is for the audio, the rendering and what
+  // the decoders of videos start.
+  return std::clamp(int(std::thread::hardware_concurrency()) / 4, 1, 4);
+}
+
+TaskPool& TaskPool::longTasks()
+{
+  static std::once_flag init{};
+  std::call_once(init, [] {
+    score::AppServices().longtaskpool.emplace(longTaskThreads(), "ossia long");
+  });
+  return *score::AppServices().longtaskpool;
 }
 
 }

@@ -11,8 +11,13 @@
 
 #include <score_plugin_threedim_export.h>
 
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 class QRhiResourceUpdateBatch;
 
@@ -51,8 +56,63 @@ public:
   static ParseFn lookup(std::string_view extension_lower) noexcept;
 };
 
+// The parser dispatch of the Asset Loader, for other objects that open the
+// same files (Scene Editor). `dispatched` is set when the extension has a
+// parser; the result is null when it has none or when the parser refused the
+// file. Safe to call from a worker thread. May throw on a file that declares
+// more than memory holds.
+std::shared_ptr<const ossia::scene_state>
+parseAssetFile(const halp::text_file_view& file, bool& dispatched);
+
+// Numbers the loads of one object, for the threads that perform them: a load
+// whose number is no longer the latest one is not wanted, and neither is any
+// once the object is gone.
+class load_counter
+{
+public:
+  using shared = std::shared_ptr<const std::atomic<uint32_t>>;
+
+  load_counter() = default;
+  load_counter(const load_counter&) = delete;
+  load_counter& operator=(const load_counter&) = delete;
+  ~load_counter() { next(); }
+
+  uint32_t next() noexcept
+  {
+    return m_latest->fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+  uint32_t latest() const noexcept
+  {
+    return m_latest->load(std::memory_order_relaxed);
+  }
+  shared share() const noexcept { return m_latest; }
+
+private:
+  std::shared_ptr<std::atomic<uint32_t>> m_latest
+      = std::make_shared<std::atomic<uint32_t>>(0);
+};
+
+struct loaded_asset
+{
+  // Null when the file could not be read, or is not wanted any more.
+  std::shared_ptr<const ossia::scene_state> scene;
+  // What the scene takes in memory.
+  uint64_t bytes{};
+  // What went wrong, in whole or in part. Empty for a load that was given up.
+  std::vector<std::string> problems;
+};
+
+// Reads and parses a file, for a worker thread: this takes seconds for a large
+// one. The file can be written to or cut short meanwhile. Two threads that ask
+// for the same file get the same scene, parsed once; its large buffers are
+// freed on a worker thread, whoever lets go of them last. Load `number` is
+// given up when `latest`, if any, moves on to another one.
+loaded_asset loadAssetFile(
+    std::string_view path, uint32_t number = 0,
+    const std::atomic<uint32_t>* latest = nullptr);
+
 // Unified 3D asset loader. Accepts .fbx / .gltf / .glb / .obj / .ply / .stl /
-// .off natively, plus .usd / .usda / .usdc / .usdz when score-addon-academy is
+// .off / .vdb / .nvdb natively, plus .usd / .usda / .usdc / .usdz when score-addon-academy is
 // loaded and has registered its UsdParser.
 //
 // Dispatch is by file extension:
@@ -61,6 +121,7 @@ public:
 //   .obj                 tinyobjloader  + sceneStateFromMeshes
 //   .ply                 miniply        + sceneStateFromMeshes
 //   .stl / .off          vcglib         + sceneStateFromMeshes
+//   .vdb / .nvdb         Vdb/           one volume_component of NanoVDB grids
 //   .usd*                OpenUSD        (academy UsdParser, optional)
 //   others               AssetLoaderRegistry::lookup(ext)
 //
@@ -104,8 +165,10 @@ public:
       halp_meta(
           extensions,
           "3D assets (*.fbx *.gltf *.glb *.obj *.ply *.stl *.off "
-          "*.splat *.spz "
+          "*.splat *.spz *.vdb *.nvdb "
           "*.usd *.usda *.usdc *.usdz)");
+      // The worker opens the volumes: their bytes are not read here.
+      static bool reads_contents(std::string_view filename);
       static std::function<void(AssetLoader&)> process(file_type data);
     } asset;
 
@@ -136,6 +199,22 @@ public:
 
   void operator()();
 
+  // Volumes are parsed on the worker pool: a .vdb takes seconds to decode
+  // and convert, and the file port runs on the render thread. The worker
+  // opens the file itself. Loads are numbered: the parse of a file that was
+  // replaced stops, and the scene on screen stays until the new one arrives.
+  // A volume that cannot be read leaves it too.
+  struct worker
+  {
+    enum
+    {
+      long_running
+    };
+    std::function<void(std::string, uint32_t, load_counter::shared)> request;
+    static std::function<void(AssetLoader&)> work(
+        std::string_view path, uint32_t load, const load_counter::shared& latest = {});
+  } worker;
+
   // Render-thread hooks. init() claims a RawTransform slot for the
   // single root wrapping xform this node emits (TransformHelper's
   // scene-wrapping transform). update() uploads the current TRS.
@@ -159,16 +238,23 @@ public:
   CachedTRS m_cached_xform;
   int64_t m_version_counter{0};
 
+  // The number of the latest load, whatever its format.
+  load_counter m_load;
+
   // Re-runs applyFormatOverride from the parsed state. Triggered by the
   // lineedit's update() callback when the user edits the override
   // field; also called once after parsing.
   void rebuild_format_state();
+
+  // Asks the worker for a volume file.
+  void load_volume(std::string path);
 
   score::gfx::GpuResourceRegistry::Slot raw_transform_slot;
   ossia::gpu_slot_ref m_xform_ref{};
 
 private:
   void rebuild_wrapped_state();
+  void set_parsed(std::shared_ptr<const ossia::scene_state> state);
 };
 
 }

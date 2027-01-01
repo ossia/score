@@ -3,6 +3,7 @@
 
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/IndirectCountClamp.hpp>
+#include <Gfx/Graph/InputTextureIdentity.hpp>
 #include <Gfx/Graph/IsfBindingsBuilder.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RawPipelineAuxBuffers.hpp>
@@ -18,6 +19,7 @@
 
 #include <ossia/detail/small_flat_map.hpp>
 
+#include <limits>
 #include <span>
 
 namespace score::gfx
@@ -302,6 +304,29 @@ private:
   bool m_hasMRT{false};
   bool m_mrtRenderedThisFrame{false};
 
+  // "RUN_ONCE": what the node's own passes (the MRT path: PER_MIP,
+  // PER_CUBE_FACE, PER_LAYER, several or sized outputs...) draw does not
+  // depend on the frame. They run for the first kRunOnceFrames frames and
+  // again after a control, an input texture, the geometry, a read buffer, the
+  // model transform, the sinks or the passes themselves change.
+  static constexpr int kRunOnceFrames = 2;
+  int m_runOnceFrames{0};
+  //! RenderList::frame of the last frame counted in m_runOnceFrames.
+  int64_t m_runOnceLastFrame{-1};
+  InputTextureIdentity m_runOnceInputs;
+  int64_t m_runOnceMaterialIndex{-1};
+  uint64_t m_runOnceSeen{0};
+  uint64_t m_runOnceSkipped{0};
+  uint64_t m_runOnceRuns{0};
+  bool m_runOnceWarned{false};
+
+public:
+  //! Frames in which a "RUN_ONCE" shader did not run its passes. For tests.
+  uint64_t runOnceSkippedFrames() const noexcept { return m_runOnceSkipped; }
+  uint64_t pictureVersion() const noexcept override { return m_runOnceRuns; }
+
+private:
+
   // Without the draw-count rung: the commands with their dead slots zeroed,
   // drawn by the plain indirect rungs (MeshBuffers::clampedIndirectBuffer).
   IndirectCountClamp m_countClamp;
@@ -354,6 +379,11 @@ private:
   //! PER_LAYER promoted from a lowered MULTIVIEW: the loop runs once per view
   //! (shader board R39). 0 = every layer of the output.
   int m_perLayerViews{0};
+  // PER_LAYER with a COUNT: the layers from this one on are clear. The ones
+  // between COUNT and it are cleared by the next frame; layers just allocated
+  // hold anything.
+  static constexpr int kLayersUnknown = std::numeric_limits<int>::max();
+  int m_perLayerDrawn{kLayersUnknown};
   struct MipRT
   {
     QRhiTextureRenderTarget* renderTarget{};

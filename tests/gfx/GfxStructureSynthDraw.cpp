@@ -25,7 +25,12 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <halp/meta.hpp>
+#include <halp/texture.hpp>
+
+#include <algorithm>
 #include <chrono>
+#include <functional>
 #include <thread>
 
 using namespace score::test;
@@ -126,6 +131,100 @@ Shot render(score::gfx::GraphicsApi api, bool stepped)
   });
   return s;
 }
+}
+
+namespace
+{
+// White in the frames whose own number is back from the worker, red in others.
+struct NumberFromWorker
+{
+  halp_meta(name, "Number from worker")
+  halp_meta(c_name, "test_number_from_worker")
+  halp_meta(category, "Test")
+  halp_meta(uuid, "0b7f7b0c-5f0e-4a53-9d53-3c6f0b2a8d11")
+  struct
+  {
+  } inputs;
+  struct
+  {
+    halp::texture_output<"Out"> image;
+  } outputs;
+  double process_time{};
+  struct worker
+  {
+    std::function<void(int)> request;
+    static std::function<void(NumberFromWorker&)> work(int n)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      return [n](NumberFromWorker& self) { self.ready = n; };
+    }
+  } worker;
+  int ready{-1};
+
+  int number() const { return int(process_time * 10. + 0.5); }
+  void requestWork()
+  {
+    if(ready != number())
+      worker.request(number());
+  }
+  void operator()()
+  {
+    requestWork();
+    auto& out = outputs.image;
+    if(out.texture.width != 4)
+      out.create(4, 4);
+    for(int i = 0; i < 4 * 4; i++)
+    {
+      auto* px = out.texture.bytes + 4 * i;
+      px[0] = px[3] = 255;
+      px[1] = px[2] = ready == number() ? 255 : 0;
+    }
+    out.upload();
+  }
+};
+}
+
+TEST_CASE("A stepped frame has what its own run asks of the worker", "[gfx][avnd][worker]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  bool skipped = false;
+  std::string error;
+  std::vector<int> greens;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    HalpProcesses procs;
+    GfxPipeline p;
+    auto made = procs.make<NumberFromWorker>(doc->context());
+    auto* node = made.get();
+    const int source = p.addNode(std::move(made));
+    const int sink = p.addSink({8, 8});
+    p.wire(p.nodeImageOut(source, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = p.error();
+      return;
+    }
+    for(auto& rl : p.graph().renderLists())
+      if(rl)
+        rl->dateFromStepClock = true;
+
+    for(int n = 0; n < 4; n++)
+    {
+      score::gfx::Message m;
+      m.node_id = node->nodeId;
+      m.token.date = ossia::time_value{int64_t(n * 70'560'000)};
+      node->process(std::move(m));
+      p.render(1);
+      const ReadbackImage img = p.readback(sink);
+      greens.push_back(img.valid() ? img.at(4, 4)[1] : -1);
+    }
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << error);
+  CHECK(greens == std::vector<int>{255, 255, 255, 255});
 }
 
 TEST_CASE("A Structure Synth program is drawn", "[gfx][threedim][ssynth]")

@@ -88,7 +88,8 @@ public:
   //! is drawn in the same texture. Stays at 0 for a renderer that cannot tell.
   virtual uint64_t pictureVersion() const noexcept { return 0; }
 
-  //! The pictureVersion() of all that is connected to the image inputs.
+  //! The pictureVersion() of all that is connected to the image inputs, and
+  //! the samples of the audio inputs.
   uint64_t inputPictureVersions(const RenderList& renderer) const noexcept;
 
   //! The depth compare this renderer's pipeline was built with.

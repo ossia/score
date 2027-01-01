@@ -15,6 +15,7 @@ struct SCORE_LIB_BASE_EXPORT ApplicationServices
 {
   std::optional<score::ThreadPool> threadpool;
   std::optional<score::TaskPool> taskpool;
+  std::optional<score::TaskPool> longtaskpool;
   std::optional<score::FileWatch> filewatch;
 };
 

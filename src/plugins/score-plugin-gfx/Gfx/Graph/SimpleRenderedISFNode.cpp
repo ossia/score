@@ -116,7 +116,7 @@ void SimpleRenderedISFNode::followRunOnceInputs(const RenderList& renderer)
     mix(uint64_t(reinterpret_cast<uintptr_t>(b.buffer)));
     mix(uint64_t(b.offset));
     mix(uint64_t(b.size));
-    mix(RenderList::bufferContentVersion(b.buffer));
+    mix(renderer.bufferContentStamp(b.buffer));
   };
   // What the shader may write itself would start it again.
   for(const auto& ssbo : m_storage.ssbos)

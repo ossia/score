@@ -83,8 +83,22 @@ void NodeRenderer::releaseState(RenderList&) { }
 uint64_t NodeRenderer::inputPictureVersions(const RenderList& renderer) const noexcept
 {
   uint64_t seen = 0xcbf29ce484222325ull;
+  const auto mix = [&seen](uint64_t v) { seen = (seen ^ v) * 0x100000001b3ull; };
   for(const auto* in : node.input)
   {
+    if(in->type == Types::Audio && in->value)
+    {
+      const auto& audio = *static_cast<const AudioTexture*>(in->value);
+      mix(audio.channels);
+      if(!audio.data.empty())
+      {
+        mix(ossia::hash_bytes(audio.data.data(), audio.data.size() * sizeof(float)));
+        // Scrolls in every frame, whatever the samples.
+        if(audio.mode == AudioTexture::Histogram)
+          mix(renderer.frame);
+      }
+      continue;
+    }
     if(in->type != Types::Image)
       continue;
     for(const auto* edge : in->edges)
@@ -93,7 +107,7 @@ uint64_t NodeRenderer::inputPictureVersions(const RenderList& renderer) const no
         continue;
       const auto& rendered = edge->source->node->renderedNodes;
       if(auto it = rendered.find(const_cast<RenderList*>(&renderer)); it != rendered.end())
-        seen = (seen ^ it->second->pictureVersion()) * 0x100000001b3ull;
+        mix(it->second->pictureVersion());
     }
   }
   return seen;
