@@ -88,6 +88,28 @@ TEST_CASE("isf-three-pass agrees across backends", "[gfx][l3][isf][multipass]")
 // TARGET, pass 1 samples it. Assert the final render is non-degenerate (the
 // intermediate TARGET was created, written and sampled) and dims == sink dims.
 // -----------------------------------------------------------------------------
+TEST_CASE(
+    "isf-multipass-untargeted-pass: a pass without TARGET does not shift the targets "
+    "after it",
+    "[gfx][l3][isf][multipass]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  const IsfResult r = render(backend, {corpus("isf-multipass-untargeted-pass.fs")});
+  if(r.skipped)
+    SKIP(r.backend + ": " + r.skip_reason);
+  INFO("backend=" << r.backend);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.outputs.size() == 1);
+  const auto& img = r.outputs[0];
+  REQUIRE(img.valid());
+
+  const auto c = img.center();
+  INFO("centre = (" << (int)c[0] << "," << (int)c[1] << "," << (int)c[2] << ")");
+  CHECK(near(c, {0, 255, 255, 255}, 12));
+}
+
 TEST_CASE("isf-multipass-size renders through a fixed-size pass", "[gfx][l3][isf][multipass]")
 {
   const auto backend = GENERATE(from_range(platform_backends()));
