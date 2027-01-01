@@ -56,6 +56,7 @@
 #include <ossia/detail/algorithms.hpp>
 
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -64,6 +65,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <map>
+
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 
 namespace
 {
@@ -688,35 +693,62 @@ TEST_CASE(
     if(!proc)
       SKIP("the Ray Tracing Pipeline process is not built");
 
-    // A compiler that takes a second to refuse a stage.
+    // A compiler that refuses every stage, once it is let go.
     QTemporaryDir dir;
     const QString glslang = dir.filePath("glslang");
+    const QString held = dir.filePath("held");
     score::test::write_file(
-        glslang,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n"
-        "  echo \"Glslang Version: 11:0.0.slow\"\n  exit 0\nfi\n"
-        "/bin/sleep 1\necho \"ERROR: not today\"\nexit 1\n");
+        glslang, QStringLiteral(
+                     "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n"
+                     "  echo \"Glslang Version: 11:0.0.slow\"\n  exit 0\nfi\n"
+                     ": > \"%1/run.$$\"\n"
+                     "while [ -e '%2' ]; do /bin/sleep 0.05; done\n"
+                     "echo \"ERROR: not today\"\nexit 1\n")
+                     .arg(dir.path(), held)
+                     .toUtf8());
     REQUIRE(QFile::setPermissions(
         glslang, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     const Compiler slow{glslang.toUtf8()};
 
     const QString original = source(*proc);
     Editor editor{*proc, doc->context()};
+    // The compilers that run: each leaves its process id.
+    const auto running = [&] {
+      int count = 0;
+      for(const auto& name : QDir{dir.path()}.entryList({"run.*"}))
+        count += ::kill(name.mid(4).toInt(), 0) == 0;
+      return count;
+    };
+    const auto runsOrAnswered = [&] { return running() > 0 || !editor.compiling(); };
+    score::test::write_file(held, "");
     editor.press(original + "\n");
-    if(score::test::wait_until([&] { return !editor.compiling(); }, 100)
-       && editor.log().contains("no ray tracing support"))
+    REQUIRE(score::test::wait_until(runsOrAnswered, 60000));
+    if(editor.log().contains("no ray tracing support"))
       SKIP("this build has no ray tracing");
     // Back from the button, with the compiler still running.
     CHECK(editor.compiling());
+    REQUIRE(QFile::remove(held));
     REQUIRE(score::test::wait_until([&] { return !editor.compiling(); }, 60000));
     CHECK(editor.log().contains("not today"));
     CHECK(source(*proc) == original);
 
     // The source as it was, compiled again: the answer about the edit does not
     // come any more.
+    score::test::write_file(held, "");
     editor.press(original + "\n");
+    REQUIRE(score::test::wait_until([&] { return running() > 0; }, 60000));
     editor.press(original);
-    score::test::run_events_for(2500);
+    // Nobody lets the compiler go: it is stopped.
+    REQUIRE(score::test::wait_until([&] { return running() == 0; }, 20000));
+    REQUIRE(QFile::remove(held));
+    // The answer would have come before that of a compilation started only now.
+    auto* other
+        = score::test::add_process(*doc, raytrace_pipeline_uuid, fixture("rt-minimal.rt"));
+    REQUIRE(other);
+    REQUIRE(other != proc);
+    Editor later{*other, doc->context()};
+    later.compile(original + "\n");
+    CHECK(later.log().contains("not today"));
     CHECK(editor.log().isEmpty());
     CHECK(source(*proc) == original);
   });
