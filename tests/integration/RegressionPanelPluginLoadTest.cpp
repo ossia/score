@@ -22,6 +22,7 @@
 #include <score/plugins/qt_interfaces/PluginRequirements_QtInterface.hpp>
 
 #include <core/application/ApplicationInterface.hpp>
+#include <core/application/ApplicationLocale.hpp>
 #include <core/application/MinimalApplication.hpp>
 
 #include <QApplication>
@@ -38,6 +39,9 @@ class DecliningPanelFactory final : public score::PanelDelegateFactory
   std::unique_ptr<score::PanelDelegate>
   make(const score::GUIApplicationContext& ctx) override
   {
+#if defined(__linux__)
+    uselocale(LC_GLOBAL_LOCALE);
+#endif
     return nullptr;
   }
 };
@@ -54,12 +58,32 @@ public:
         QStringLiteral("4dc0322f-52d2-4856-8059-20f3369f7f69"));
   }
 
+#if defined(__linux__)
+  // Core and GUI factories of the same add-on run in succession. A change in
+  // the former must not reach the latter, even at runtime (JIT registration).
+  const locale_t expected = uselocale(nullptr);
+  mutable bool checkedLocale{};
+  std::vector<score::InterfaceBase*> factories(
+      const score::ApplicationContext&, const score::InterfaceKey& key) const override
+  {
+    if(key == score::PanelDelegateFactory::static_interfaceKey())
+      uselocale(LC_GLOBAL_LOCALE);
+    return {};
+  }
+#endif
+
   std::vector<score::InterfaceBase*> guiFactories(
       const score::GUIApplicationContext& ctx,
       const score::InterfaceKey& factory_key) const override
   {
     if(factory_key == score::PanelDelegateFactory::static_interfaceKey())
+    {
+#if defined(__linux__)
+      CHECK(uselocale(nullptr) == expected);
+      checkedLocale = true;
+#endif
       return {new DecliningPanelFactory};
+    }
     return {};
   }
 };
@@ -71,13 +95,13 @@ TEST_CASE(
     "[integration][regression][panels][gui]")
 {
   score::test::prepare_test_environment(/*headless=*/false);
-  QLocale::setDefault(QLocale::C);
-  std::setlocale(LC_ALL, "C");
+  const score::ApplicationLocale locale;
 
   static int argc = 1;
   static char arg0[] = "score-test";
   static char* argv[] = {arg0, nullptr};
   score::MinimalGUIApplication app{argc, argv, /*show=*/false};
+  locale.afterQt();
   QApplication::processEvents();
 
   auto& components = app.componentsData();
@@ -86,6 +110,11 @@ TEST_CASE(
   FakePanelPlugin plugin;
   // Without the fix: null deref (p->setModel) inside registerPlugin.
   app.registerPlugin(plugin);
+#if defined(__linux__)
+  CHECK(plugin.checkedLocale);
+  CHECK(plugin.expected != LC_GLOBAL_LOCALE);
+  CHECK(uselocale(nullptr) == plugin.expected);
+#endif
 
   // With the fix: the declining factory added no panel...
   CHECK(components.panels.size() == panels_before);

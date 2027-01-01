@@ -93,6 +93,7 @@ function(score_write_static_plugins_header)
     string(APPEND SCORE_PLUGINS_FILE_DATA "#if __has_include(<${plugin}.hpp>)\n#include <${plugin}.hpp>\n#endif\n")
   endforeach()
 
+  string(APPEND SCORE_PLUGINS_FILE_DATA "#include <core/application/ApplicationLocale.hpp>\n")
   string(APPEND SCORE_PLUGINS_FILE_DATA "#include <score/plugins/PluginInstances.hpp>\n")
   # MinimalApplication is header-only: inline keeps one registry per
   # executable, function-local plugin instances included.
@@ -100,7 +101,7 @@ function(score_write_static_plugins_header)
   string(APPEND SCORE_PLUGINS_FILE_DATA "  if(!score::staticPlugins().empty()) return\;\n")
 
   foreach(plugin ${SCORE_PLUGINS_LIST})
-    string(APPEND SCORE_PLUGINS_FILE_DATA "#if __has_include(<${plugin}.hpp>)\n{ static ${plugin} p\; score::staticPlugins().push_back(&p)\; }\n#endif\n")
+    string(APPEND SCORE_PLUGINS_FILE_DATA "#if __has_include(<${plugin}.hpp>)\n{ score::PluginLocaleGuard guard\; static ${plugin} p\; score::staticPlugins().push_back(&p)\; }\n#endif\n")
   endforeach()
   string(APPEND SCORE_PLUGINS_FILE_DATA "\n }\n")
 

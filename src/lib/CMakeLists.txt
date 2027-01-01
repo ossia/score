@@ -54,6 +54,7 @@ set_source_files_properties(
 
 set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationInterface.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationLocale.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationRegistrar.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationSettings.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/application/CommandBackupFile.hpp"
@@ -617,6 +618,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/core/application/SafeQApplication.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/application/WasmLogging.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationInterface.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationLocale.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationRegistrar.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/application/ApplicationSettings.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/command/CommandStackSerialization.cpp"

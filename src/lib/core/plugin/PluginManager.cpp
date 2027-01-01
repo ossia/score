@@ -182,6 +182,7 @@ std::pair<score::Plugin_QtInterface*, PluginLoadingError>
 loadPlugin(const QString& fileName, const std::vector<score::Addon>& availablePlugins)
 {
   using namespace score::PluginLoader;
+  PluginLocaleGuard guard;
 #if !defined(__EMSCRIPTEN__)
 
   // Check if it is blacklisted
@@ -206,7 +207,8 @@ loadPlugin(const QString& fileName, const std::vector<score::Addon>& availablePl
       return std::make_pair(nullptr, PluginLoadingError::NotAPlugin);
     }
 
-    auto score_plugin = score_factory();
+    ApplicationLocale::restore();
+    auto score_plugin = invokePlugin(score_factory);
     if(!score_plugin)
     {
       qDebug() << "Warning: plugin" << fileName << "is not a correct score plugin.";
@@ -262,6 +264,7 @@ void loadPluginsInAllFolders(
           score::Addon addon;
           addon.path = path;
           addon.plugin = plug.first;
+          PluginLocaleGuard guard;
           addon.key = safe_cast<score::Plugin_QtInterface*>(plug.first)->key();
           addon.corePlugin = true;
           availablePlugins.push_back(std::move(addon));
