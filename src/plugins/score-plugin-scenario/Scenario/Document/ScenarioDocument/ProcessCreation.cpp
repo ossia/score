@@ -25,6 +25,8 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <array>
 
 namespace Scenario
