@@ -495,7 +495,7 @@ RenameScene::RenameScene(
        || !follows(*inlet, *follow, interval, path, before))
       continue;
     auto copy = Process::matchFollow(*follow, path, before);
-    copy.setScenes(path, after);
+    copy.setScenes(path, settings());
     m_inlets.push_back({*inlet, *follow, std::move(copy)});
   }
   editPatterns(interval);
