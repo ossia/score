@@ -1012,7 +1012,8 @@ void View::paint_impl(QPainter* painter) const
         : m_dropPlace                    ? Process::Place::Fits
         : m_hover.part == Part::NewLane ? Process::Place::Hovered
         : m_model.lanes().empty()        ? Process::Place::Rest
-                                         : Process::Place::RestLater);
+                                         : Process::Place::RestLater,
+        score::buttonTile(*this, m_onAdd));
   }
   if(m_showsValues && seen.bottom() > valuesTop() && seen.top() < gridBottom())
     paintValues(p);
@@ -1666,14 +1667,21 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
     cursor = Qt::SizeHorCursor;
   setCursor(cursor);
   setToolTip(toolTipOf(h));
-  if(std::exchange(m_hover, h) != h)
+  const bool onAdd = h.part == Part::NewLane && isOnAdd(event->pos());
+  if((std::exchange(m_hover, h) != h) | (std::exchange(m_onAdd, onAdd) != onAdd))
     update();
   m_open.refresh();
+}
+
+bool View::isOnAdd(QPointF pos) const noexcept
+{
+  return Process::GridStyle::emptyPlaceSign(rect({Part::NewLane})).contains(pos);
 }
 
 void View::hoverLeaveEvent(QGraphicsSceneHoverEvent*)
 {
   m_hover = {};
+  m_onAdd = false;
   m_mouse.reset();
   m_open.refresh();
   unsetCursor();
@@ -2259,10 +2267,10 @@ void View::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   const auto held = std::move(m_held);
   if(m_pressed.part == Part::NewPattern || m_pressed.part == Part::PatternLaunch)
     update(m_patterns->boundingRect());
-  if(m_pressed.part == Part::NewLane
-     && hit(event->pos()).part == Part::NewLane)
+  if(m_pressed.part == Part::NewLane)
   {
-    actions.newLane();
+    if(isOnAdd(m_origin) && isOnAdd(event->pos()))
+      actions.newLane();
     return;
   }
   if(m_pressed.part == Part::Cut && hit(event->pos()) == m_pressed)

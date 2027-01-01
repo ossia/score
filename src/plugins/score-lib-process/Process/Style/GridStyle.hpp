@@ -134,12 +134,17 @@ struct SCORE_LIB_PROCESS_EXPORT GridStyle
   void add(QPainter& p, const QRectF& r, score::ButtonTile tile) const;
   //! Something can be put there: four corners, in the middle of r if it is large,
   //! with the + under the mouse if there is room for it
-  void emptyPlace(QPainter& p, const QRectF& r, Place place) const;
+  void emptyPlace(
+      QPainter& p, const QRectF& r, Place place,
+      score::ButtonTile tile = score::ButtonTile::None) const;
   //! A whole area where something can be put: the same around all of it, with the
   //! + and what it adds in the middle
   void emptyArea(QPainter& p, const QRectF& r, const QString& text, Place place) const;
   //! Where the corners are
   [[nodiscard]] static QRectF emptyPlaceRect(const QRectF& r) noexcept;
+  //! What is clicked to add something: the + and a margin, or all of a place that is
+  //! too small to have one
+  [[nodiscard]] static QRectF emptyPlaceSign(const QRectF& r) noexcept;
 
 private:
   QColor frame(QPainter& p, const QRectF& r, Place place) const;

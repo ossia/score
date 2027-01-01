@@ -1865,6 +1865,29 @@ TEST_CASE("Effect sequencer editor: a new lane can be put in all the room that i
   });
 }
 
+TEST_CASE("Effect sequencer editor: only the plus adds a lane", "[effects][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& m = make(*doc);
+    Editor e{*doc, m};
+    int asked = 0;
+    e.view->actions.newLane = [&] { asked++; };
+    const auto sign = e.at(Part::NewLane);
+    const auto beside = sign + QPointF{20., 0.};
+    REQUIRE(e.view->hit(beside).part == Part::NewLane);
+    e.drag({beside});
+    CHECK(asked == 0);
+    e.drag({beside, sign});
+    CHECK(asked == 0);
+    e.drag({sign, beside});
+    CHECK(asked == 0);
+    e.drag({sign});
+    CHECK(asked == 1);
+  });
+}
+
 TEST_CASE("Effect sequencer editor: the sign of a port selects it", "[effects][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

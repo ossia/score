@@ -219,6 +219,7 @@ private:
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragMoveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
+  bool isOnAdd(QPointF pos) const noexcept;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
   void hoverMoveEvent(QGraphicsSceneHoverEvent* event) override;
   void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override;
@@ -396,6 +397,7 @@ private:
   Drag m_drag{};
   Process::StepState m_drawing{};
   bool m_edited{};
+  bool m_onAdd{};
   bool m_patternPicked{};
   bool m_alone{};
   //! The selected lane stays in view when the size changes, until it is scrolled
