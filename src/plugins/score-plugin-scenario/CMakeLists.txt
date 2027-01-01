@@ -290,6 +290,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/CommentEdit.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorParts.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/Widgets/LeavingRows.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorWidget.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/SpeedSlider.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Scene/SceneFollowDialog.hpp"
@@ -715,6 +716,7 @@ set(SRCS ${SRCS}
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorFactory.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorParts.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/Widgets/LeavingRows.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/Widgets/DurationSectionWidget.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorWidget.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/SpeedSlider.cpp"
