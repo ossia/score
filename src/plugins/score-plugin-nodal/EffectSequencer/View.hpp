@@ -43,6 +43,8 @@ public:
     //! What launches it, in the tab
     PatternLaunch,
     NewPattern,
+    //! Whether the scenes choose the pattern
+    FollowScenes,
     Length,
     Rate,
     Routing,

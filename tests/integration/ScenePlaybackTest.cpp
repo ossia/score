@@ -3075,6 +3075,65 @@ TEST_CASE(
 }
 
 TEMPLATE_TEST_CASE(
+    "the sign at the end of the patterns turns the scenes on and off",
+    "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
+    EffectSequencer::Model)
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using Part = Scenario::PatternRow::Part;
+    Piece p{ctx};
+    auto& m = sequencer<TestType>(p);
+    Scenario::PatternRow row{*m.patternSelect, &m};
+    row.setGeometry(0., 400.);
+    const auto sign = [&] { return row.rect({Part::Power}); };
+    // Nothing to follow
+    CHECK(sign().isEmpty());
+
+    p.scene(p.root(), "Intro");
+    p.scene(p.root(), "Verse");
+    REQUIRE(!sign().isEmpty());
+    CHECK(sign().left() >= row.rect({Part::Add}).right());
+    CHECK(row.hit(sign().center()) == Scenario::PatternRow::Hit{Part::Power});
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::On);
+    REQUIRE(row.tabs().size() == 2);
+    CHECK(row.tabs()[0].scene);
+    const auto help = row.toolTip({Part::Power});
+    CHECK(!help.isEmpty());
+
+    const int commands = p.commands();
+    row.toggleFollow();
+    process_events();
+    CHECK(p.commands() == commands + 1);
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::Off);
+    CHECK(row.toolTip({Part::Power}) != help);
+    CHECK(!row.rect({Part::Power}).isEmpty());
+    REQUIRE(row.tabs().size() == 2);
+    CHECK(!row.tabs()[0].scene);
+    CHECK(m.patterns().size() == 2);
+    row.toggleFollow();
+    process_events();
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::On);
+    CHECK(m.patterns().size() == 2);
+    p.doc->commandStack().undo();
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::Off);
+    p.doc->commandStack().undo();
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::On);
+
+    p.submit<Process::ChangePortAddress>(
+        *m.patternSelect, State::AddressAccessor{address("dev:/pattern")});
+    CHECK(Scenario::followSign(*m.patternSelect) == Scenario::FollowSign::Set);
+    CHECK(row.toolTip({Part::Power}).contains("dev:/pattern"));
+    const int set = p.commands();
+    row.toggleFollow();
+    CHECK(p.commands() == set);
+
+    // In a narrow view too
+    row.setGeometry(0., 60.);
+    CHECK(sign().right() <= 60.);
+  });
+}
+
+TEMPLATE_TEST_CASE(
     "scenes get their pattern while something else chooses it",
     "[integration][scenes][follow][sequencers]", Patternist::ProcessModel,
     EffectSequencer::Model)

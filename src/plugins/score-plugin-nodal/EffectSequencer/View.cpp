@@ -803,6 +803,8 @@ QRectF View::rect(Hit h) const noexcept
       return m_patterns->rect({Scenario::PatternRow::Part::Launch, h.index});
     case Part::NewPattern:
       return m_patterns->rect({Scenario::PatternRow::Part::Add});
+    case Part::FollowScenes:
+      return m_patterns->rect({Scenario::PatternRow::Part::Power});
     case Part::Length:
       return setting(0., 56.);
     case Part::Rate:
@@ -903,8 +905,9 @@ View::Hit View::hit(QPointF pos) const noexcept
     return h.part == Scenario::PatternRow::Part::Tab ? Hit{Part::PatternTab, h.index}
            : h.part == Scenario::PatternRow::Part::Launch
                ? Hit{Part::PatternLaunch, h.index}
-           : h.part == Scenario::PatternRow::Part::Add ? Hit{Part::NewPattern}
-                                                       : Hit{};
+           : h.part == Scenario::PatternRow::Part::Add   ? Hit{Part::NewPattern}
+           : h.part == Scenario::PatternRow::Part::Power ? Hit{Part::FollowScenes}
+                                                         : Hit{};
   }
   if(pos.y() < lanesTop())
   {
@@ -984,6 +987,8 @@ void View::paint_impl(QPainter* painter) const
                      Hit{Scenario::PatternRow::Part::Launch, m_hover.index}
            : m_hover.part == Part::NewPattern
                ? Scenario::PatternRow::Hit{Scenario::PatternRow::Part::Add}
+           : m_hover.part == Part::FollowScenes
+               ? Scenario::PatternRow::Hit{Scenario::PatternRow::Part::Power}
                : Scenario::PatternRow::Hit{},
         score::buttonTile(*this, true));
   if(seen.bottom() > dryTop() && seen.top() < lanesTop())
@@ -1067,6 +1072,8 @@ QString View::toolTipOf(Hit h) const
       return m_patterns->toolTip({Scenario::PatternRow::Part::Launch, h.index});
     case Part::NewPattern:
       return m_patterns->toolTip({Scenario::PatternRow::Part::Add});
+    case Part::FollowScenes:
+      return m_patterns->toolTip({Scenario::PatternRow::Part::Power});
     case Part::Length:
       return tr("Steps of the pattern: drag up or down to change");
     case Part::Rate:
@@ -1818,6 +1825,9 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
       break;
     case Part::NewPattern:
       actions.duplicatePattern();
+      break;
+    case Part::FollowScenes:
+      m_patterns->toggleFollow();
       break;
     case Part::Length:
     case Part::Rate:
