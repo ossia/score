@@ -2566,8 +2566,8 @@ TEST_CASE(
     watch.stop();
 
     CHECK(!dragged);
-    // It stays where it was last moved to, in sight
-    CHECK(child.position() == before + QPointF{30, 20});
+    // It goes on with the mouse, over the panels too
+    CHECK(child.position() == before + QPointF(outside - grab));
     CHECK(js.asHost()->childProcesses().size() == 1);
   });
 }
