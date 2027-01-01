@@ -493,7 +493,9 @@ TEST_CASE("A clip of a document that is not shown does not start another one", "
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Script js{doc};
-    js.run("var l = Score.createLauncher(root); var c = Score.createClip(l, 0, 0, 1000);");
+    js.run(
+        "var l = Score.createLauncher(root); Score.addLane(l, 'Drums');"
+        "Score.addScene(root, 'A'); var c = Score.createClip(l, 0, 0, 1000); l;");
     auto& l = *qobject_cast<Clips::Launcher::Model*>(js.process());
     const auto id = l.clips.begin()->id();
     auto other = score::test::new_document(ctx);
@@ -798,6 +800,43 @@ TEST_CASE("The messages of a scene are all read, or none is changed", "[js][scen
     CHECK(js.run("Score.scenes(root)[0].messages[0].value === null").toBool());
     js.run("Score.setScene(root, 0, {messages: []});");
     CHECK(js.run("Score.scenes(root)[0].messages.length").toInt() == 0);
+  });
+}
+
+TEST_CASE("Scripts choose the scenes that an interval plays", "[js][scenes][level]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Script js{doc};
+    js.run("Score.addScene(root, 'A');"
+           "var scenario = Score.createProcess(root, 'Scenario', '');"
+           "var box = Score.createBox(scenario, '0s', '2s', 0.3);");
+    CHECK(js.run("Score.sceneLevel(box)").toString() == "parent");
+    CHECK(js.run("Score.sceneLevel(root)").toString() == "own");
+    // To the scenes that it plays
+    CHECK(js.run("Score.addScene(box, 'B')").toInt() == 1);
+    CHECK(js.run("Score.scenes(root).length").toInt() == 2);
+    CHECK(js.run("Score.sceneLevel(box)").toString() == "parent");
+
+    js.run("Score.setSceneLevel(box, 'own'); Score.addScene(box, 'C');");
+    CHECK(js.run("Score.scenes(box).map(s => s.name).join()").toString() == "A,B,C");
+    CHECK(js.run("Score.scenes(root).length").toInt() == 2);
+    js.run("Score.setSceneLevel(box, 'none');");
+    CHECK(js.run("Score.scenes(box).length").toInt() == 0);
+    CHECK(js.run("Score.sceneLevel(box)").toString() == "none");
+    doc->commandStack().undo();
+    CHECK(js.run("Score.scenes(box).length").toInt() == 3);
+    js.refuses("Score.setSceneLevel(box, 'other')", "parent, own or none");
+
+    js.run("var l = Score.createProcess(root, 'Clip launcher', '');");
+    CHECK(js.run("Score.settings(l).followsScenes").toBool());
+    js.run("Score.set(l, {followsScenes: false, firstNote: 40});");
+    CHECK(!js.run("Score.settings(l).followsScenes").toBool());
+    doc->commandStack().undo();
+    CHECK(js.run("Score.settings(l).followsScenes").toBool());
+    CHECK(js.run("Score.settings(l).firstNote").toInt() == 36);
+    js.refuses("Score.set(l, {followsScenes: 'no'})", "followsScenes");
   });
 }
 
@@ -1369,7 +1408,7 @@ TEST_CASE("Scripts observe clips, or are told that they cannot", "[js][clips]")
   });
 }
 
-TEST_CASE("A scene observer sees the scenes of its interval, not those around it", "[js][scenes]")
+TEST_CASE("A scene observer sees the scenes that its interval plays", "[js][scenes]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto doc = score::test::new_document(ctx);
@@ -1390,10 +1429,12 @@ TEST_CASE("A scene observer sees the scenes of its interval, not those around it
       score::test::process_events();
     };
     play("root", 0);
-    CHECK(js.run("seen.length").toInt() == 0);
+    CHECK(js.run("seen[seen.length - 1]").toString() == "Verse");
 
-    js.run("Score.addScene(outer, 'Near'); Score.addScene(outer, 'Next');");
+    js.run("Score.setSceneLevel(outer, 'own'); Score.addScene(outer, 'Near');"
+           "Score.addScene(outer, 'Next'); Score.removeScene(outer, 'Verse');");
     score::test::process_events();
+    CHECK(js.run("seen[seen.length - 1]").toString() != "Verse");
     play("outer", 0);
     CHECK(js.run("seen[seen.length - 1]").toString() == "Near");
     play("outer", 1);
