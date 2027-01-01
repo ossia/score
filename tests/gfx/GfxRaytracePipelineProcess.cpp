@@ -54,6 +54,7 @@
 #include <score/tools/IdentifierGeneration.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/flat_map.hpp>
 
 #include <QDialogButtonBox>
 #include <QDir>
@@ -63,8 +64,6 @@
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
-
-#include <map>
 
 #if !defined(_WIN32)
 #include <signal.h>
@@ -233,7 +232,7 @@ const QString render_pipeline_uuid = QStringLiteral("dbfc2101-40d7-4807-8804-571
 //! What the stages are compiled with: `glslang`, or nothing if it is empty.
 struct Compiler
 {
-  std::map<const char*, QByteArray> saved;
+  ossia::flat_map<const char*, QByteArray> saved;
   explicit Compiler(const QByteArray& glslang)
   {
     for(const char* name : {"SCORE_GLSLANG", "VULKAN_SDK", "PATH"})

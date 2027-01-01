@@ -19,9 +19,9 @@
 // Vulkan with ray tracing only; a SKIP anywhere else that says why.
 #include "GfxSceneRt.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+#include <ossia/detail/flat_map.hpp>
 
-#include <map>
+#include <catch2/catch_test_macros.hpp>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::srt;
@@ -170,7 +170,7 @@ struct Out
   std::string skipReason;
   std::string err;
   CompactedSize device;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
   std::vector<std::string> validation;
   std::vector<std::string> said;
 };

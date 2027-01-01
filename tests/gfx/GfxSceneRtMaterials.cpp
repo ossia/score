@@ -16,6 +16,8 @@
 // puts it.
 #include "GfxSceneRt.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -121,7 +123,7 @@ struct Out
   std::string skipReason;
   std::string err;
   // One picture per value of the shader's `what`.
-  std::map<int, ReadbackImage> img;
+  ossia::flat_map<int, ReadbackImage> img;
   NodeStats node;
   SceneStats scene;
   uint32_t instances{};
@@ -806,7 +808,7 @@ TEST_CASE(
   {
     bool skipped{};
     std::string skipReason, err, refusal;
-    std::map<int, ReadbackImage> img;
+    ossia::flat_map<int, ReadbackImage> img;
     uint32_t published{};
   };
   static const Result out = [] {

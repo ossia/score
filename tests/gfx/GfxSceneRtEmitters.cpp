@@ -31,11 +31,12 @@
 // The tables are published only to a consumer that asks.
 #include "GfxSceneRt.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
-#include <map>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::srt;
@@ -200,7 +201,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
   std::vector<std::string> validation;
   std::vector<std::string> said;
 };

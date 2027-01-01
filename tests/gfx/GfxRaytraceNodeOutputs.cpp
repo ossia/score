@@ -15,10 +15,10 @@
 // Vulkan with ray tracing only; a SKIP anywhere else that says why.
 #include "GfxRaytraceNode.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
-
-#include <map>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -34,9 +34,9 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, ReadbackImage> img;
-  std::map<std::string, Stats> stats;
-  std::map<std::string, int> formats;
+  ossia::flat_map<std::string, ReadbackImage> img;
+  ossia::flat_map<std::string, Stats> stats;
+  ossia::flat_map<std::string, int> formats;
 };
 
 struct Graph
@@ -525,7 +525,7 @@ TEST_CASE("ray tracing node: array, 3D and cube outputs", "[gfx][rt][node][vulka
     QSize size;
     int layers{}, depth{};
   };
-  std::map<std::string, std::array<Shape, 4>> shapes;
+  ossia::flat_map<std::string, std::array<Shape, 4>> shapes;
   std::vector<std::string> validation;
   const Out out = run([&](Out& out) {
     MessageCapture::start();

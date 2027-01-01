@@ -21,10 +21,10 @@
 #include "GfxRaytraceNode.hpp"
 #include "GfxSceneSource.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
-
-#include <map>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -40,8 +40,8 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, ReadbackImage> img;
-  std::map<std::string, Stats> stats;
+  ossia::flat_map<std::string, ReadbackImage> img;
+  ossia::flat_map<std::string, Stats> stats;
 };
 
 struct Graph

@@ -23,9 +23,9 @@
 
 #include <Gfx/Graph/SceneGPUState.hpp>
 
-#include <catch2/generators/catch_generators.hpp>
+#include <ossia/detail/flat_map.hpp>
 
-#include <map>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -48,7 +48,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, Step> step;
+  ossia::flat_map<std::string, Step> step;
   std::vector<std::string> validation;
 };
 

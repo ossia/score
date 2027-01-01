@@ -15,6 +15,8 @@
 // made of, bit for bit.
 #include "GfxSceneRt.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace score::test::gfx;
@@ -102,9 +104,9 @@ struct Out
   // Whether the device can trace: the pictures exist.
   bool traced{};
   std::string backend;
-  std::map<std::string, ReadbackImage> img;
-  std::map<std::string, Published> pub;
-  std::map<std::string, std::string> refusal;
+  ossia::flat_map<std::string, ReadbackImage> img;
+  ossia::flat_map<std::string, Published> pub;
+  ossia::flat_map<std::string, std::string> refusal;
 };
 
 // scene -> preprocessor -> rts-table.rt -> sink.

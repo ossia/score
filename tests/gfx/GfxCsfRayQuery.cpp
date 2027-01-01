@@ -16,10 +16,10 @@
 // Vulkan with ray tracing only; a SKIP anywhere else that says why.
 #include "GfxSceneRt.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-
-#include <map>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -68,7 +68,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, ReadbackImage> img;
+  ossia::flat_map<std::string, ReadbackImage> img;
   std::vector<std::string> refusals;
   std::vector<std::string> validation;
 };

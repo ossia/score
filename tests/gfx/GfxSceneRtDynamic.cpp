@@ -17,6 +17,8 @@
 
 #include <Gfx/Graph/BufferWriteSerial.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -222,7 +224,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
   std::vector<std::string> validation;
 };
 

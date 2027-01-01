@@ -21,9 +21,9 @@
 
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
-#include <catch2/generators/catch_generators.hpp>
+#include <ossia/detail/flat_map.hpp>
 
-#include <map>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -39,10 +39,10 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, ReadbackImage> img;
-  std::map<std::string, Stats> stats;
+  ossia::flat_map<std::string, ReadbackImage> img;
+  ossia::flat_map<std::string, Stats> stats;
   // The mesh list the node traced, for identity only.
-  std::map<std::string, const void*> meshList;
+  ossia::flat_map<std::string, const void*> meshList;
 };
 
 // A square of half side `half` in the plane z = 0 of its own space, as the

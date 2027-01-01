@@ -21,11 +21,12 @@
 #include <Gfx/Graph/RhiComputeBarrier.hpp>
 #include <Gfx/Graph/Utils.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
-#include <map>
 #include <string>
 
 using namespace score::test::gfx;
@@ -68,7 +69,7 @@ struct Probe
   bool tracked{};
   std::string error;
   // The version of a buffer at a named point.
-  std::map<std::string, uint64_t> v;
+  ossia::flat_map<std::string, uint64_t> v;
 };
 
 struct ProbeNode final : score::gfx::ProcessNode

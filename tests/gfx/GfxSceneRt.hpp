@@ -22,7 +22,6 @@
 #include <QVulkanInstance>
 #endif
 
-#include <map>
 #include <optional>
 
 namespace score::test::gfx::srt

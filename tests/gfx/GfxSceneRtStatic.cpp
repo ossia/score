@@ -35,11 +35,12 @@
 #include <Threedim/PBRMesh.hpp>
 #include <Threedim/Primitive.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <atomic>
-#include <map>
 
 using namespace score::test;
 using namespace score::test::gfx;
@@ -126,7 +127,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
   std::vector<std::string> validation;
 };
 

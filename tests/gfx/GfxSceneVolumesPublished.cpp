@@ -29,13 +29,13 @@
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/detail/flat_map.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <cstring>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -185,7 +185,7 @@ struct Out
 {
   bool skipped{};
   std::string err;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
 };
 
 Out run(score::gfx::GraphicsApi api)

@@ -22,9 +22,9 @@
 
 #include <score/gfx/Vulkan.hpp>
 
-#include <catch2/generators/catch_generators.hpp>
+#include <ossia/detail/flat_map.hpp>
 
-#include <map>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
@@ -42,7 +42,7 @@ struct Out
   std::string skipReason;
   std::string err;
   // The frames looked at: frame number -> picture.
-  std::map<int, ReadbackImage> img;
+  ossia::flat_map<int, ReadbackImage> img;
   Stats stats;
   std::size_t maxPending{};
   std::size_t pendingAtEnd{};

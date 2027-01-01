@@ -35,8 +35,6 @@
 #include <QFile>
 #include <QTemporaryDir>
 
-#include <map>
-
 using namespace score::test::gfx;
 using namespace score::test::gfx::rtn;
 using Stats = score::gfx::RenderedRawRaytracePipelineNode::Stats;

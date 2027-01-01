@@ -40,6 +40,8 @@
 #include <Gfx/Graph/rt/RtQRhi.hpp>
 #include <Gfx/Graph/rt/RtShaderCompiler.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -52,7 +54,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <map>
 #include <mutex>
 
 using namespace score::test::gfx;
@@ -124,7 +125,7 @@ struct Out
   // How each stage's SPIR-V was obtained.
   int precompiled{0}, compiled{0};
 
-  std::map<std::string, Picture> pictures;
+  ossia::flat_map<std::string, Picture> pictures;
 
   uint32_t tlasCapacityBefore{0}, tlasCapacityAfter{0};
   std::size_t retiredByGrowth{0};

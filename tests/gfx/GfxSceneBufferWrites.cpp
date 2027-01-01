@@ -41,6 +41,8 @@
 
 #include <halp/buffer.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
@@ -48,7 +50,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
 
 #if __has_include(<Gfx/Graph/BufferWriteSerial.hpp>)
 #include <Gfx/Graph/BufferWriteSerial.hpp>
@@ -374,7 +375,7 @@ struct Out
   bool skipped{};
   std::string skipReason;
   std::string err;
-  std::map<std::string, Phase> phase;
+  ossia::flat_map<std::string, Phase> phase;
   std::vector<std::string> validation;
   double msPerFrame{};
 };

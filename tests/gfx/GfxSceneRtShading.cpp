@@ -13,6 +13,8 @@
 #include "GfxSceneRt.hpp"
 #include "GfxUserLibrary.hpp"
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace score::test::gfx;
@@ -140,9 +142,9 @@ struct Pictures
   std::string skipReason;
   std::string err;
   std::string refusal;
-  std::map<int, ReadbackImage> img; // by `what`
+  ossia::flat_map<int, ReadbackImage> img; // by `what`
   // The scene with a fourth draw, ray traced only.
-  std::map<int, ReadbackImage> grown;
+  ossia::flat_map<int, ReadbackImage> grown;
   NodeStats node;
   std::vector<std::string> validation;
 };
@@ -252,7 +254,7 @@ const Pictures& usable(const Pictures& out)
   return out;
 }
 
-const ReadbackImage& picture(const std::map<int, ReadbackImage>& of, int what)
+const ReadbackImage& picture(const ossia::flat_map<int, ReadbackImage>& of, int what)
 {
   const auto it = of.find(what);
   REQUIRE(it != of.end());

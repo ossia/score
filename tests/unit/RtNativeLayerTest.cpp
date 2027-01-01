@@ -7,12 +7,13 @@
 #include <Gfx/Graph/rt/RtBuffer.hpp>
 #include <Gfx/Graph/rt/RtFunctions.hpp>
 
+#include <ossia/detail/flat_set.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <memory>
-#include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -453,7 +454,7 @@ struct FakeScope
 
 TEST_CASE("RT functions: every entry point is asked for by its Vulkan name", "[rt][functions]")
 {
-  std::set<std::string> asked;
+  ossia::flat_set<std::string> asked;
   const auto f = RtFunctions::load([&](const char* name) {
     asked.insert(name);
     return reinterpret_cast<PFN_vkVoidFunction>(&anyFunction);

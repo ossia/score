@@ -6,13 +6,14 @@
 // real device reports is checked by the GPU tests.
 #include <Gfx/Graph/rt/VulkanRayTracingDevice.hpp>
 
+#include <ossia/detail/flat_set.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
 
 #include <cstddef>
 #include <cstring>
-#include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -23,7 +24,7 @@ using score::gfx::VulkanRayTracingDeviceRequest;
 
 struct FakeDevice
 {
-  std::set<std::string> extensions;
+  ossia::flat_set<std::string> extensions;
   bool operator()(const char* name) const { return extensions.contains(name); }
 };
 
