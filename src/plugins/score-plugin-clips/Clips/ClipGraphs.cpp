@@ -18,6 +18,8 @@
 
 #include <nano_observer.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QColor>
 #include <QPainter>
 #include <QPixmap>
