@@ -271,13 +271,8 @@ QObject* EditJsContext::createProcess(QObject* interval, QString name, QString d
   else if(auto host = Process::asHost(interval))
   {
     auto [m, _] = macro(*doc);
-    auto cmd = new Scenario::Command::AddChildProcess{
-        host->hostProcess(), f->concreteKey(), data,
-        Scenario::newChildPosition(*host)};
-    m->submit(cmd);
-    auto& children = host->childProcesses();
-    if(auto it = children.find(cmd->processId()); it != children.end())
-      created = &*it;
+    created = m->createChildProcess(
+        host->hostProcess(), f->concreteKey(), data, Scenario::newChildPosition(*host));
   }
   else
   {

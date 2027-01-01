@@ -8,6 +8,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Scene/SceneFollow.hpp>
 #include <Process/ExecutionSetup.hpp>
 
@@ -15,6 +16,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Dataflow/Outputs.hpp>
 #include <JS/Qml/EditContext.hpp>
 
 #include <Execution/DocumentPlugin.hpp>
@@ -211,6 +213,8 @@ EditJsContext::createCable(QObject* outlet, QObject* inlet, Process::CableType t
 
   auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(doc->document);
   auto [m, _] = macro(*doc);
+  if(Dataflow::replacesOutput(*src, *sink))
+    Dataflow::removeFromOutputs(*m, *src);
   auto& c = m->createCable(root, *src, *sink, tp);
   return ret(&c);
 }
@@ -343,11 +347,11 @@ void EditJsContext::setPropagate(QObject* obj, bool propagate)
     fail(QStringLiteral("Editor.setPropagate: values do not propagate"));
     return;
   }
-  if(port->propagate() == propagate)
+  if(Process::isMarkedPropagated(*port) == propagate)
     return;
 
   auto [m, _] = macro(*doc);
-  m->submit(new Process::SetPropagate{*port, propagate});
+  Dataflow::setPropagates(*m, *port, propagate);
 }
 
 void EditJsContext::orderCables(QObject* obj, QList<QObject*> bottomToTop)
