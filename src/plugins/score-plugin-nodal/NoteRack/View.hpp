@@ -221,6 +221,8 @@ private:
   std::optional<Process::TitleLine> title() const;
   //! All of a small one is its title.
   bool isOnTitle(const NoteRack::Pad& pad, QPointF pos) const noexcept;
+  //! On the + of an empty place
+  bool isOnAdd(Hit h, QPointF pos) const noexcept;
   void paintBar(QPainter&) const;
   void paintPicture(
       QPainter&, const NoteRack::Pad& pad, const QRectF& r, const QBrush& brush) const;
@@ -275,6 +277,7 @@ private:
   double m_splitFrom{};
   Drag m_drag{};
   bool m_edited{};
+  bool m_onAdd{};
   //! Shown since the last key, until the mouse is used.
   bool m_showCursor{};
   bool m_alone{};

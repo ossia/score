@@ -1050,7 +1050,8 @@ void View::paintPad(QPainter& p, int note, bool markAtRest) const
           p, whole,
           target    ? Process::Place::Lands
           : hovered ? Process::Place::Hovered
-                    : Process::Place::RestLater);
+                    : Process::Place::RestLater,
+          score::buttonTile(*this, m_onAdd));
     if(m_alone && selectedPlace() == note)
       paintBorder(p, whole);
     if(whole.height() >= (hovered ? name_and_add : 9.))
@@ -1110,7 +1111,8 @@ void View::paintBar(QPainter& p) const
         m_drop                         ? m_drop->part == Part::Nodes ? Process::Place::Lands
                                                                      : Process::Place::Fits
         : m_hover.part == Part::Nodes ? Process::Place::Hovered
-                                      : Process::Place::Rest);
+                                      : Process::Place::Rest,
+        score::buttonTile(*this, m_onAdd));
 
   const auto selected = m_model.pad(m_selected);
   const auto place = selectedPlace();
@@ -1279,7 +1281,9 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
   m_mouse = event->pos();
   const auto h = hit(event->pos());
-  const bool moved = std::exchange(m_hover, h) != h;
+  const bool onAdd = isOnAdd(h, event->pos());
+  const bool moved
+      = (std::exchange(m_hover, h) != h) | (std::exchange(m_onAdd, onAdd) != onAdd);
   if(h.part == Part::Note || h.part == Part::UpTo || h.part == Part::Sends)
     setCursor(Qt::SizeVerCursor);
   else if(h.part == Part::Split && canSplit())
@@ -1295,10 +1299,21 @@ void View::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 void View::hoverLeaveEvent(QGraphicsSceneHoverEvent*)
 {
   m_hover = {};
+  m_onAdd = false;
   m_mouse.reset();
   m_open.refresh();
   unsetCursor();
   update();
+}
+
+bool View::isOnAdd(Hit h, QPointF pos) const noexcept
+{
+  if(h.pad != 0 || (h.part != Part::Pad && h.part != Part::Nodes))
+    return false;
+  auto r = rect(h);
+  if(h.part == Part::Nodes)
+    r.adjust(4., 4., -4., -4.);
+  return Process::GridStyle::emptyPlaceSign(r).contains(pos);
 }
 
 uint8_t View::velocityAt(const QRectF& pad, double y) noexcept
@@ -1510,16 +1525,19 @@ void View::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   }
   if(h != m_pressed)
     return;
+  const bool adds = isOnAdd(h, m_origin) && isOnAdd(h, event->pos());
   switch(h.part)
   {
     case Part::Pad:
-      if(h.pad == 0)
+      if(adds)
         actions.newPad(uint8_t(h.index));
       break;
     case Part::Color:
       actions.chooseColor(m_selected);
       break;
     case Part::Nodes:
+      if(!adds)
+        break;
       if(m_model.pad(m_selected))
         actions.addTo(m_selected);
       else

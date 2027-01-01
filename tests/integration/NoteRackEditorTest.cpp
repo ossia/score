@@ -192,7 +192,11 @@ struct Editor
   }
   QPointF pad(int32_t id) const { return at({Part::Pad, m.pad(id)->note, id}); }
   QPointF note(int n) const { return at({Part::Pad, n}); }
-  void click(View::Hit h) { drag({at(h)}); }
+  void click(View::Hit h)
+  {
+    // An empty place: on its plus
+    drag({h.part == Part::Pad && h.pad == 0 ? view->rect(h).center() : at(h)});
+  }
   void twice(View::Hit h)
   {
     mouse(QEvent::GraphicsSceneMouseDoubleClick, at(h));
@@ -1464,6 +1468,34 @@ TEST_CASE("Note rack: a movie goes in one pad with its sound", "[noterack][ui][g
       CHECK(given(m.pads()[1].id) == std::vector{PortType::Texture});
     }
     undo_all_and_back(doc, m, n);
+  });
+}
+
+TEST_CASE("Note rack editor: only the plus of an empty place adds", "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    Editor e{doc, m};
+    int asked = 0;
+    e.view->actions.newPad = [&](std::optional<uint8_t>) { asked++; };
+    const auto click = [&](QPointF from, QPointF to) {
+      e.mouse(QEvent::GraphicsSceneMousePress, from);
+      e.mouse(QEvent::GraphicsSceneMouseRelease, to);
+      settle();
+      return std::exchange(asked, 0);
+    };
+    for(const View::Hit place : {View::Hit{Part::Pad, 41}, View::Hit{Part::Nodes}})
+    {
+      const auto r = e.view->rect(place);
+      REQUIRE(r.width() > 60.);
+      REQUIRE(r.height() > 40.);
+      const auto sign = r.center(), beside = sign + QPointF{20., 0.};
+      REQUIRE(e.view->hit(beside) == place);
+      CHECK(click(beside, beside) == 0);
+      CHECK(click(beside, sign) == 0);
+      CHECK(click(sign, beside) == 0);
+      CHECK(e.view->selectedPlace() == 41);
+      CHECK(click(sign, sign) == 1);
+    }
   });
 }
 
