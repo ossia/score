@@ -1504,6 +1504,33 @@ TEST_CASE("Note rack editor: a picked process goes on a pad", "[noterack][ui][gu
     e.presenter->addPickedTo(to, p);
     CHECK(e.inside(to).size() == 2);
 
+    // A pad that was saved is a pad here, on the note that was asked for
+    Library::PickedProcess saved;
+    saved.key = Metadata<ConcreteKey_k, Model>::get();
+    const auto preset = Process::Preset::fromJson(
+        doc.context().app.interfaces<Process::ProcessFactoryList>(),
+        e.presenter->padPreset(to)->data(score::mime::processpreset()));
+    REQUIRE(preset);
+    saved.preset = *preset;
+    e.presenter->addPicked(38, saved);
+    settle();
+    REQUIRE(m.pads().size() == 3);
+    const auto added = m.pads()[2].id;
+    CHECK(m.pads()[2].note == 38);
+    CHECK(e.inside(added).size() == 2);
+    CHECK(ossia::none_of(e.inside(added), [](const auto* in) {
+      return qobject_cast<const Model*>(in);
+    }));
+    const auto other = m.pads()[1].id;
+    REQUIRE(e.inside(other).size() == 1);
+    const int n = e.commands();
+    e.presenter->addPickedTo(other, saved);
+    settle();
+    CHECK(e.commands() == n + 1);
+    CHECK(m.pads().size() == 3);
+    CHECK(m.pad(other)->note == 36);
+    CHECK(e.inside(other).size() == 2);
+
     // The graph under them takes its own
     CHECK(!e.view->addProcessAt(
         e.view->mapToScene(e.view->nodesRect().topLeft() + QPointF{100., 40.})));

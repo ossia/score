@@ -567,7 +567,9 @@ void Presenter::addPicked(std::optional<uint8_t> note, const Library::PickedProc
   const uint8_t at = note.value_or(m_model.freeNote());
   Scenario::Command::Macro m{new AddPadMacro, ctx};
   const int32_t id
-      = placeInNewPad(m, m_model, at, EffectSequencer::fromPicker(p), ctx);
+      = p.preset && isPadPreset(*p.preset)
+            ? loadPad(m, m_model, 0, note, *p.preset)
+            : placeInNewPad(m, m_model, at, EffectSequencer::fromPicker(p), ctx);
   if(id != 0)
     m.commit();
   showPad(id);
@@ -575,7 +577,16 @@ void Presenter::addPicked(std::optional<uint8_t> note, const Library::PickedProc
 
 void Presenter::addPickedTo(int32_t pad, const Library::PickedProcess& p)
 {
-  placeInPad(m_model, pad, EffectSequencer::fromPicker(p), m_context.context);
+  const auto& ctx = m_context.context;
+  if(p.preset && isPadPreset(*p.preset))
+  {
+    // In its place, as when it is dropped there
+    Scenario::Command::Macro m{new InsertInPadMacro, ctx};
+    if(loadPad(m, m_model, pad, std::nullopt, *p.preset) != 0)
+      m.commit();
+  }
+  else
+    placeInPad(m_model, pad, EffectSequencer::fromPicker(p), ctx);
   showGraph();
 }
 
