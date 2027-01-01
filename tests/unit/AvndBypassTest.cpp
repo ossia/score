@@ -52,7 +52,7 @@ struct WithHelper : audio_ports
   halp_meta(c_name, "test_bypass_helper")
   halp_meta(category, "Test")
   halp_meta(uuid, "3f0d3b5b-0f3a-4a0c-9d1f-8f1d4a3c5e02")
-  halp_bypass(2, 1);
+  halp_bypass(&decltype(inputs)::audio, &decltype(outputs)::audio)
   void operator()(int) { }
 };
 
@@ -62,11 +62,31 @@ struct Plain : audio_ports
   static consteval auto c_name() { return "test_bypass_plain"; }
   static consteval auto category() { return "Test"; }
   static consteval auto uuid() { return "3f0d3b5b-0f3a-4a0c-9d1f-8f1d4a3c5e03"; }
-  struct bypass
+  static constexpr auto bypass_routes()
   {
-    static constexpr int input = 2;
-    static constexpr int output = 1;
-  };
+    return std::pair{&decltype(inputs)::audio, &decltype(outputs)::audio};
+  }
+  void operator()(int) { }
+};
+
+struct Several
+{
+  halp_meta(name, "Several bypass routes")
+  halp_meta(c_name, "test_bypass_several")
+  halp_meta(category, "Test")
+  halp_meta(uuid, "3f0d3b5b-0f3a-4a0c-9d1f-8f1d4a3c5e05")
+  struct ins
+  {
+    halp::dynamic_audio_bus<"In", double> audio;
+    halp::val_port<"Value", float> value;
+  } inputs;
+  struct outs
+  {
+    halp::val_port<"Value", float> value;
+    halp::dynamic_audio_bus<"Out", double> audio;
+  } outputs;
+  halp_bypass(
+      std::tuple{&ins::audio, &outs::audio}, std::tuple{&ins::value, &outs::value})
   void operator()(int) { }
 };
 
@@ -96,6 +116,14 @@ void check(score::Document& doc, int in, int out)
     return;
   CHECK(ports->inlet == proc.inlets()[in]);
   CHECK(ports->outlet == proc.outlets()[out]);
+
+  const auto others = proc.otherBypassPorts();
+  if constexpr(std::is_same_v<T, Several>)
+    CHECK(
+        others
+        == std::vector{Process::BypassPorts{proc.inlets()[1], proc.outlets()[0]}});
+  else
+    CHECK(others.empty());
 }
 }
 
@@ -107,6 +135,7 @@ TEST_CASE("A processor names its bypass ports", "[avnd][bypass]")
     check<Unspecified>(*doc, 1, 0);
     check<WithHelper>(*doc, 2, 1);
     check<Plain>(*doc, 2, 1);
+    check<Several>(*doc, 0, 1);
     check<None>(*doc, -1, -1);
   });
 }

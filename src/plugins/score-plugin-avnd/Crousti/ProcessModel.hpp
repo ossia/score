@@ -268,23 +268,50 @@ public:
 
   std::optional<Process::BypassPorts> bypassPorts() const noexcept override
   {
-    static constexpr avnd::bypass_info bypass = avnd::get_bypass<Info>();
-    if constexpr(bypass.kind == avnd::bypass_kind::none)
-    {
-      return std::nullopt;
-    }
-    else if constexpr(bypass.kind == avnd::bypass_kind::ports)
-    {
-      const auto in = avnd_input_idx_to_model_ports(bypass.input);
-      const auto out = avnd_output_idx_to_model_ports(bypass.output);
-      if(in.empty() || out.empty() || in[0]->type() != out[0]->type())
-        return std::nullopt;
-      return Process::BypassPorts{in[0], out[0]};
-    }
-    else
+    static constexpr auto bypass = avnd::get_bypass<Info>();
+    if constexpr(bypass.kind == avnd::bypass_kind::unspecified)
     {
       return Process::ProcessModel::bypassPorts();
     }
+    else
+    {
+      for(const auto& route : bypass.routes)
+        if(const auto ports = bypassPortsOf(route))
+          return ports;
+      return std::nullopt;
+    }
+  }
+
+  std::vector<Process::BypassPorts> otherBypassPorts() const override
+  {
+    static constexpr auto bypass = avnd::get_bypass<Info>();
+    std::vector<Process::BypassPorts> res;
+    if constexpr(bypass.routes.size() > 1)
+    {
+      // The execution passes one input of each type, to one output
+      const auto first = bypassPorts();
+      const auto passes = [](const Process::BypassPorts& p, Process::PortType type) {
+        return p.inlet->type() == type;
+      };
+      res.reserve(bypass.routes.size() - 1);
+      for(const auto& route : bypass.routes)
+        if(const auto ports = bypassPortsOf(route))
+          if(const auto type = ports->inlet->type();
+             !passes(*first, type)
+             && !ossia::any_of(res, [&](const auto& p) { return passes(p, type); }))
+            res.push_back(*ports);
+    }
+    return res;
+  }
+
+  std::optional<Process::BypassPorts>
+  bypassPortsOf(const avnd::bypass_route& route) const noexcept
+  {
+    const auto in = avnd_input_idx_to_model_ports(route.input);
+    const auto out = avnd_output_idx_to_model_ports(route.output);
+    if(in.empty() || out.empty() || in[0]->type() != out[0]->type())
+      return std::nullopt;
+    return Process::BypassPorts{in[0], out[0]};
   }
 
   //! [id, value, name] for each control: see loadPreset.
