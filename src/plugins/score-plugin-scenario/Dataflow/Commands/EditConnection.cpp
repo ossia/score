@@ -123,7 +123,7 @@ void onCreateCable(
           {
             for(const auto& cablePath : outlet->cables())
             {
-              if(auto cable = cablePath.try_find(ctx))
+              if(auto cable = cablePath.try_find(ctx); cable && cable->enabled())
               {
                 if(auto nextInlet = cable->sink().try_find(ctx))
                 {
