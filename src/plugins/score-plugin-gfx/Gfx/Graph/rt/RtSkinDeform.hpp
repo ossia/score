@@ -79,6 +79,10 @@ public:
     QRhiBuffer* outNormals{};
     QRhiBuffer* outTangents{};
     QRhiBuffer* outPrevious{};
+    // The bytes to bind of the arena's streams, and of the skin stream, when the
+    // device cannot bind them whole. 0: all.
+    uint32_t arenaBytes{};
+    uint32_t skinBytes{};
   };
 
   /**

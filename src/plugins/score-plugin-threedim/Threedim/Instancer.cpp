@@ -824,7 +824,8 @@ void Instancer::rebuild()
   //            translation / quaternion / scale through Qt so the FlattenVisitor
   //            sees a normal scene_transform. Always emitted, even when identity,
   //            to keep the child layout stable across rebuilds.
-  //   child 2: the instance_component payload.
+  //   child 2 and next: one instance_component for each primitive of the mesh,
+  //            as the renderers draw a single one of a prototype.
   ossia::scene_transform xform;
   xform.translation[0] = inputs.position.value.x;
   xform.translation[1] = inputs.position.value.y;
@@ -905,7 +906,32 @@ void Instancer::rebuild()
   auto children = std::make_shared<std::vector<ossia::scene_payload>>();
   children->push_back(xform);
   children->push_back(protoXform);
-  children->push_back(ossia::instance_component_ptr(std::move(inst)));
+  if(proto->primitives.size() < 2)
+  {
+    children->push_back(ossia::instance_component_ptr(std::move(inst)));
+  }
+  else
+  {
+    // Kept, as the renderer knows the meshes without a stable id by address.
+    if(m_parts_of != proto)
+    {
+      m_parts.clear();
+      for(const auto& primitive : proto->primitives)
+      {
+        auto part = std::make_shared<ossia::mesh_component>(*proto);
+        part->primitives = {primitive};
+        part->bounds = primitive.bounds;
+        m_parts.push_back(std::move(part));
+      }
+      m_parts_of = proto;
+    }
+    for(const auto& part : m_parts)
+    {
+      auto part_inst = std::make_shared<ossia::instance_component>(*inst);
+      part_inst->prototype = part;
+      children->push_back(ossia::instance_component_ptr(std::move(part_inst)));
+    }
+  }
 
   auto node = std::make_shared<ossia::scene_node>();
   node->children = std::move(children);

@@ -1,16 +1,25 @@
 #include "FbxParser.hpp"
 
+#include "AssetFolder.hpp"
+#include "AssetImages.hpp"
+#include "MeshBuffers.hpp"
 #include "TangentUtils.hpp"
 
-#include <ossia/detail/hash.hpp>
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
+#include <Gfx/Graph/TextureLoader.hpp>
+
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/string_map.hpp>
 
 #include <ufbx.h>
 
 #include <QQuaternion>
+#include <QString>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <type_traits>
 #include <unordered_map>
 
@@ -59,6 +68,11 @@ struct FbxSceneExtractor
   // bone_node → joint index within the global skeleton.
   std::unordered_map<const ufbx_node*, int> joint_index_of;
   std::vector<uint32_t> tri_indices;
+  ossia::hash_map<const ufbx_texture*, std::shared_ptr<const ossia::texture_source>>
+      texture_sources;
+  ossia::string_map<std::shared_ptr<const ossia::texture_source>> file_sources;
+  ossia::string_map<bool> cut_outs;
+  AssetFolder folder;
 
   struct MeshParts
   {
@@ -190,6 +204,70 @@ struct FbxSceneExtractor
     return out;
   }
 
+  // Where the image of a texture is, or would be if it shows up.
+  std::string texture_path(const ufbx_texture* tex)
+  {
+    const auto text = [](const ufbx_string& s) {
+      return std::string_view{s.data, s.length};
+    };
+    const auto absolute = text(tex->absolute_filename);
+    const auto relative = text(tex->relative_filename);
+    auto path = folder.find({absolute, relative, text(tex->filename)});
+    if(path.isEmpty())
+      path = folder.expected(relative.empty() ? absolute : relative);
+    return path.toStdString();
+  }
+
+  // Decoding an image to know costs as much as the image.
+  bool is_cut_out(const std::string& path)
+  {
+    const auto [it, inserted] = cut_outs.try_emplace(path, false);
+    if(inserted)
+      it->second = score::gfx::imageIsCutOut(QString::fromStdString(path));
+    return it->second;
+  }
+
+  // One source per image file, however many materials use it: it is then
+  // decoded and uploaded once. Never null, even if the image turns out not to be
+  // readable.
+  std::shared_ptr<const ossia::texture_source> texture_source(const ufbx_texture* tex)
+  {
+    auto& shared = texture_sources[tex];
+    if(shared)
+      return shared;
+
+    ossia::texture_source src;
+    src.file_path = texture_path(tex);
+    if(tex->content.size == 0)
+      if(auto it = file_sources.find(src.file_path); it != file_sources.end())
+        return shared = it->second;
+
+    if(tex->content.size > 0)
+    {
+      const auto* bytes = static_cast<const uint8_t*>(tex->content.data);
+      src.embedded_data
+          = std::make_shared<std::vector<uint8_t>>(bytes, bytes + tex->content.size);
+      // Only a hint: the decoder looks at the bytes when it is empty or wrong.
+      std::string ext = std::filesystem::path(src.file_path).extension().string();
+      for(char& c : ext)
+        c = char(std::tolower((unsigned char)c));
+      if(ext == ".jpg" || ext == ".jpeg")
+        src.mime_type = "image/jpeg";
+      else if(ext == ".tif" || ext == ".tiff")
+        src.mime_type = "image/tiff";
+      else if(ext == ".png" || ext == ".tga" || ext == ".bmp")
+        src.mime_type = "image/" + ext.substr(1);
+    }
+    hashTextureSource(src);
+    src.mime_type += v_up_parameter;
+    const bool embedded = src.embedded_data != nullptr;
+    const std::string path = src.file_path;
+    shared = score::gfx::decodeTextureAhead(std::move(src));
+    if(!embedded)
+      file_sources[path] = shared;
+    return shared;
+  }
+
   // Convert a ufbx_material to a material_component. Returns the index in
   // `materials`, registering it on first sight.
   int register_material(const ufbx_material* m)
@@ -268,78 +346,24 @@ struct FbxSceneExtractor
     mc->double_sided = false;
     mc->unlit = false;
 
-    // Texture extraction. ufbx_material_map.texture (when non-null) carries
-    // either an absolute filename, a relative one (resolved against the FBX
-    // file dir), or an embedded blob (`content`). We populate texture_ref
-    // with `source` so the renderer's TextureCache can lazily upload on the
-    // render thread. The `source` member is never null when a texture is
-    // present, even if the file/blob is later unreadable.
-    auto fill_texture
-        = [](ossia::texture_ref& tr, const ufbx_material_map& map) {
-            if(!map.texture)
-              return;
-            const ufbx_texture* tex = map.texture;
-            auto src = std::make_shared<ossia::texture_source>();
-            // Prefer absolute filename when present (more robust); fall back
-            // to relative + the original "filename" field.
-            if(tex->absolute_filename.length > 0)
-              src->file_path = std::string(
-                  tex->absolute_filename.data, tex->absolute_filename.length);
-            else if(tex->filename.length > 0)
-              src->file_path = std::string(tex->filename.data, tex->filename.length);
-            else if(tex->relative_filename.length > 0)
-              src->file_path = std::string(
-                  tex->relative_filename.data, tex->relative_filename.length);
-
-            if(tex->content.size > 0)
-            {
-              auto blob = std::make_shared<std::vector<uint8_t>>(
-                  reinterpret_cast<const uint8_t*>(tex->content.data),
-                  reinterpret_cast<const uint8_t*>(tex->content.data) + tex->content.size);
-              src->embedded_data = blob;
-              // ufbx exposes the file extension via the texture name path —
-              // best-effort sniff for a MIME hint. The TextureLoader uses
-              // QImage::loadFromData with this hint and falls back to header
-              // sniffing when empty/wrong.
-              auto ext_hint = [&](std::string_view path) -> std::string {
-                auto dot = path.rfind('.');
-                if(dot == std::string_view::npos)
-                  return {};
-                std::string e(path.substr(dot + 1));
-                for(auto& c : e) c = (char)std::tolower((unsigned char)c);
-                if(e == "jpg" || e == "jpeg") return "image/jpeg";
-                if(e == "png")               return "image/png";
-                if(e == "tga")               return "image/tga";
-                if(e == "tif" || e == "tiff") return "image/tiff";
-                if(e == "bmp")               return "image/bmp";
-                return {};
-              };
-              src->mime_type = ext_hint(src->file_path);
-            }
-
-            // Stamp the content hash so the preprocessor's
-            // decode cache (Gfx::AssetTable) can skip re-decoding the
-            // same image across multiple outputs / scene reloads.
-            // Prefer embedded bytes (authoritative) over path (stable
-            // fallback when the file is an external reference).
-            if(src->embedded_data && !src->embedded_data->empty())
-            {
-              src->content_hash = ossia::hash_bytes(
-                  src->embedded_data->data(),
-                  src->embedded_data->size());
-            }
-            else if(!src->file_path.empty())
-            {
-              src->content_hash = ossia::hash_bytes(
-                  src->file_path.data(), src->file_path.size());
-            }
-
-            tr.source = std::move(src);
-            tr.texcoord_set = 0;
-          };
+    auto fill_texture = [this](ossia::texture_ref& tr, const ufbx_material_map& map) {
+      if(!map.texture)
+        return;
+      tr.source = texture_source(map.texture);
+      tr.texcoord_set = 0;
+      setVUp(tr);
+    };
 
     fill_texture(mc->base_color_texture,
                  pbr.base_color.texture ? pbr.base_color : fbx.diffuse_color);
+    // FBX has no word for a cut-out: game assets put it in the alpha of the base
+    // colour, and only there.
+    if(const auto& base = mc->base_color_texture.source;
+       base && mc->alpha == ossia::alpha_mode::opaque_ && !base->embedded_data
+       && QString::fromStdString(base->file_path)
+              .endsWith(QLatin1String(".dds"), Qt::CaseInsensitive)
+       && is_cut_out(base->file_path))
+      mc->alpha = ossia::alpha_mode::mask;
     fill_texture(mc->metallic_roughness_texture, pbr.metalness);
     fill_texture(mc->normal_texture,
                  pbr.normal_map.texture ? pbr.normal_map : fbx.normal_map);
@@ -714,6 +738,9 @@ struct FbxSceneExtractor
       sp.skin_joint_count = int(skeleton ? skeleton->joints.size() : 0);
     }
 
+    sp.indices = share_vertices(
+        sp.vertex_count, sp.positions, sp.normals, sp.texcoords, sp.colors, sp.tangents,
+        sp.joints0, sp.weights0);
     return sp;
   }
 
@@ -911,26 +938,6 @@ struct FbxSceneExtractor
 // legacy_geometry path).
 // =============================================================================
 
-// Wrap a per-attribute float buffer as a buffer_resource_ptr suitable for
-// mesh_primitive::vertex_buffers. The data lifetime is held by the shared
-// pointer aliasing — no extra copy.
-static ossia::buffer_resource_ptr make_buffer_resource(
-    std::shared_ptr<std::vector<float>> floats)
-{
-  if(!floats || floats->empty())
-    return {};
-  auto br = std::make_shared<ossia::buffer_resource>();
-  ossia::buffer_data bd;
-  // Aliasing constructor: the resulting shared_ptr keeps `floats` alive but
-  // exposes a `const void*` pointing at the contiguous data.
-  bd.data = std::shared_ptr<const void>(floats, floats->data());
-  bd.byte_size = int64_t(floats->size() * sizeof(float));
-  bd.usage_hint = ossia::buffer_data::usage::vertex_buffer;
-  br->resource = std::move(bd);
-  br->dirty_index = 1;
-  return br;
-}
-
 // Build one mesh_primitive from a ScenePart. Each present attribute lives in
 // its own buffer (one buffer_index per attribute, one binding per attribute).
 static ossia::mesh_primitive part_to_primitive(
@@ -940,9 +947,7 @@ static ossia::mesh_primitive part_to_primitive(
   ossia::mesh_primitive mp;
   mp.stable_id = part.stable_id ? part.stable_id : ossia::mint_stable_id();
   mp.topology = ossia::primitive_topology::triangles;
-  mp.index_type = ossia::index_format::none;
   mp.vertex_count = part.vertex_count;
-  mp.index_count = 0;
   mp.first_vertex = 0;
   mp.first_index = 0;
   mp.vertex_offset = 0;
@@ -951,68 +956,16 @@ static ossia::mesh_primitive part_to_primitive(
      && std::size_t(part.material_index) < mats.size())
     mp.material = mats[part.material_index];
 
-  uint32_t buffer_idx = 0;
-  auto add = [&](std::shared_ptr<std::vector<float>> data, int floats_per_vertex,
-                 ossia::attribute_semantic sem, ossia::vertex_format fmt) {
-    if(!data || data->empty())
-      return;
-    mp.vertex_buffers.push_back(make_buffer_resource(std::move(data)));
-    ossia::vertex_attribute attr;
-    attr.semantic = sem;
-    attr.format = fmt;
-    attr.buffer_index = buffer_idx;
-    attr.byte_offset = 0;
-    attr.byte_stride = uint32_t(floats_per_vertex) * sizeof(float);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-    ++buffer_idx;
-  };
-
-  add(part.positions, 3,
-      ossia::attribute_semantic::position, ossia::vertex_format::float3);
-  add(part.normals, 3,
-      ossia::attribute_semantic::normal, ossia::vertex_format::float3);
-  add(part.texcoords, 2,
-      ossia::attribute_semantic::texcoord0, ossia::vertex_format::float2);
-  add(part.colors, 4,
-      ossia::attribute_semantic::color0, ossia::vertex_format::float4);
-  add(part.tangents, 4,
-      ossia::attribute_semantic::tangent, ossia::vertex_format::float4);
-
-  // Skinning attributes. joints0 is uint16x4 (halves per-vertex storage vs
-  // uint32x4); weights0 is float4. Only emitted when the mesh has skinning.
-  if(part.joints0 && !part.joints0->empty())
-  {
-    auto joint_br = std::make_shared<ossia::buffer_resource>();
-    ossia::buffer_data bd;
-    bd.data = std::shared_ptr<const void>(part.joints0, part.joints0->data());
-    bd.byte_size = int64_t(part.joints0->size() * sizeof(uint16_t));
-    bd.usage_hint = ossia::buffer_data::usage::vertex_buffer;
-    joint_br->resource = std::move(bd);
-    joint_br->dirty_index = 1;
-    mp.vertex_buffers.push_back(joint_br);
-
-    ossia::vertex_attribute attr;
-    attr.semantic = ossia::attribute_semantic::joints0;
-    attr.format = ossia::vertex_format::uint16x4;
-    attr.buffer_index = buffer_idx++;
-    attr.byte_offset = 0;
-    attr.byte_stride = 4 * sizeof(uint16_t);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-  }
-  if(part.weights0 && !part.weights0->empty())
-  {
-    mp.vertex_buffers.push_back(make_buffer_resource(part.weights0));
-    ossia::vertex_attribute attr;
-    attr.semantic = ossia::attribute_semantic::weights0;
-    attr.format = ossia::vertex_format::float4;
-    attr.buffer_index = buffer_idx++;
-    attr.byte_offset = 0;
-    attr.byte_stride = 4 * sizeof(float);
-    attr.rate = ossia::vertex_attribute::input_rate::per_vertex;
-    mp.attributes.push_back(attr);
-  }
+  using sem = ossia::attribute_semantic;
+  using fmt = ossia::vertex_format;
+  add_attribute(mp, part.positions, sem::position, fmt::float3, 3);
+  add_attribute(mp, part.normals, sem::normal, fmt::float3, 3);
+  add_attribute(mp, part.texcoords, sem::texcoord0, fmt::float2, 2);
+  add_attribute(mp, part.colors, sem::color0, fmt::float4, 4);
+  add_attribute(mp, part.tangents, sem::tangent, fmt::float4, 4);
+  add_attribute(mp, part.joints0, sem::joints0, fmt::uint16x4, 4);
+  add_attribute(mp, part.weights0, sem::weights0, fmt::float4, 4);
+  set_indices(mp, part.indices);
 
   return mp;
 }
@@ -1253,7 +1206,9 @@ std::function<void(FbxParser&)> FbxParser::ins::fbx_t::process(file_type tv)
   std::vector<FbxParser::SceneNode> scene_nodes;
   std::vector<std::shared_ptr<ossia::material_component>> materials;
   std::shared_ptr<ossia::skeleton_component> skeleton;
-  FbxSceneExtractor scene_ex{scene_nodes, materials, skeleton, {}, {}, {}};
+  FbxSceneExtractor scene_ex{
+      .nodes = scene_nodes, .materials = materials, .skeleton = skeleton,
+      .folder = AssetFolder{tv.filename}};
   scene_ex.extract_scene(scene);
   scene_ex.link_joint_parents();
 

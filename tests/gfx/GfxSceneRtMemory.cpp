@@ -509,6 +509,50 @@ TEST_CASE(
   checkNoValidationMessage(out.validation);
 }
 
+// The Scene Preprocessor moves the vertices of what is left of a large scene to
+// smaller buffers: the structures built from them stay as they are.
+TEST_CASE(
+    "scene memory: meshes that move to smaller vertex buffers are not built again",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  constexpr const char* kStart = "SCORE_GFX_MESH_ARENA_VERTICES";
+  qputenv(kStart, "8192");
+  static const Out out = [] {
+    const MeshData data = gridMesh(0.45f, 64);
+    std::vector<Placement> all;
+    for(int k = 0; k < kBig; k++)
+      all.push_back({makeMesh(data, 0xB18000 + uint64_t(k), nullptr), bigPlace(k)});
+    const std::vector<Placement> last(all.end() - 2, all.end());
+    return run(
+        makeScene(all, {}, 1), [&](scene::StaticSceneNode& scene, const auto& grab) {
+      grab(8, "settled");
+      // A build of both would take two frames.
+      score::gfx::RtSceneBudget budget;
+      budget.buildTrianglesPerFrame = 8192;
+      score::gfx::setRtSceneBudget(budget);
+      scene.state = makeScene(last, {}, 2);
+      for(int f = 1; f <= 310; f++)
+        grab(1, "frame" + std::to_string(f));
+    });
+  }();
+  qunsetenv(kStart);
+  require(out);
+  for(int f = 1; f <= 310; f++)
+  {
+    INFO("frame " << f);
+    const Phase& ph = phase(out, "frame" + std::to_string(f));
+    CHECK(ph.scene.blasBuilds == uint64_t(kBig));
+    CHECK(ph.pending == 0);
+    for(int k = 0; k < kBig; k++)
+    {
+      const auto c = bigPlace(k);
+      INFO("square " << k);
+      CHECK(hitAt(ph.img, c[0], c[1]) == (k >= kBig - 2));
+    }
+  }
+  checkNoValidationMessage(out.validation);
+}
+
 TEST_CASE(
     "scene memory: a build budget spreads the bottom levels over frames",
     "[gfx][rt][scene][memory][vulkan]")

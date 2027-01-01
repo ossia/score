@@ -29,6 +29,7 @@ struct SourceMesh
   uint32_t stride{};
   std::vector<Attribute> attributes;
   std::vector<uint32_t> index;
+  decltype(ossia::geometry::topology) topology{ossia::geometry::points};
 };
 
 struct MeshListSourceNode final : score::gfx::ProcessNode
@@ -87,7 +88,7 @@ struct MeshListSourceRenderer final : score::gfx::NodeRenderer
     {
       ossia::geometry g;
       g.vertices = sm.vertices;
-      g.topology = ossia::geometry::points;
+      g.topology = sm.topology;
       g.cull_mode = ossia::geometry::none;
       g.front_face = ossia::geometry::counter_clockwise;
       g.buffers.push_back(

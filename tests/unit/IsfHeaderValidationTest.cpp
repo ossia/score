@@ -952,6 +952,25 @@ bool warnsAbout(const isf::descriptor& d, const char* what)
 }
 }
 
+TEST_CASE("ENABLED_BY names a long input of a compute shader", "[isf][header][enabled_by]")
+{
+  const std::string on = R"({ "NAME": "on", "TYPE": "long", "DEFAULT": 1 })";
+  const std::string x = R"({ "NAME": "x", "TYPE": "float" })";
+  CHECK(parseCompute("").data().enabled_by.empty());
+  CHECK(parseCompute(R"("ENABLED_BY": "on")", on).data().enabled_by == "on");
+  // It would switch nothing, without a word.
+  for(const char* value : {"\"off\"", "\"x\"", "1", "true"})
+  {
+    CAPTURE(value);
+    CHECK_THAT(
+        refusal([&] { parseCompute(std::string{"\"ENABLED_BY\": "} + value, x); }),
+        Catch::Matchers::ContainsSubstring("ENABLED_BY"));
+  }
+  CHECK_THAT(
+      refusal([&] { parseIsf(R"("ENABLED_BY": "on")"); }),
+      Catch::Matchers::ContainsSubstring("ENABLED_BY is for compute shaders"));
+}
+
 TEST_CASE("RUN_ONCE is a boolean, false when the header does not have it", "[isf][header][run_once]")
 {
   CHECK_FALSE(parseCompute("").data().run_once);

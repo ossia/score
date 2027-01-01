@@ -55,6 +55,7 @@
 
 #include <Threedim/GltfParser.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
 
@@ -751,7 +752,8 @@ TEST_CASE(
   // the textures that are there.
   QTemporaryDir tdir;
   REQUIRE(tdir.isValid());
-  const fs::path root = fs::path(tdir.path().toStdString());
+  const fs::path root = fs::path(tdir.path().toStdString()) / "scene";
+  REQUIRE(fs::create_directories(root));
 
   std::string bin;
   for(float f : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
@@ -763,6 +765,8 @@ TEST_CASE(
   QImage present(2, 2, QImage::Format_RGBA8888);
   present.fill(Qt::yellow);
   REQUIRE(present.save(QString::fromStdString((root / "present.png").string())));
+  // Out of the folder of the glTF
+  REQUIRE(present.save(tdir.filePath("textures.png")));
   {
     std::ofstream f(root / "empty.png", std::ios::binary);
   }
@@ -778,9 +782,15 @@ TEST_CASE(
  {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
  {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}},
  {"pbrMetallicRoughness":{"baseColorTexture":{"index":2}}},
- {"pbrMetallicRoughness":{"baseColorTexture":{"index":3}}}],
-"textures":[{"source":0},{"source":1},{"source":2},{"source":3}],
-"images":[{"uri":"present.png"},{"uri":"missing.png"},{"uri":"empty.png"},{"uri":"http://example.invalid/far.png"}],
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":3}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":4}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":5}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":6}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":7}}}],
+"textures":[{"source":0},{"source":1},{"source":2},{"source":3},{"source":4},{"source":5},{"source":6},{"source":7}],
+"images":[{"uri":"present.png"},{"uri":"missing.png"},{"uri":"empty.png"},{"uri":"http://example.invalid/far.png"},{"uri":"../textures.png"},{"uri":")"
+    + tdir.filePath("textures.png").toStdString()
+    + R"("},{"uri":"/nowhere/tex/present.png"},{"uri":"C:/nowhere/present.png"}],
 "buffers":[{"byteLength":36,"uri":"tri.bin"}],
 "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962}],
 "accessors":[
@@ -799,19 +809,22 @@ TEST_CASE(
   REQUIRE(find_first_mesh(*parser->m_raw_state));
   REQUIRE(parser->m_raw_state->materials);
   const auto& mats = *parser->m_raw_state->materials;
-  REQUIRE(mats.size() == 4);
+  REQUIRE(mats.size() == 8);
 
-  // The image that is there is read in memory, as the whole file was.
-  const auto& found = mats[0]->base_color_texture.source;
-  REQUIRE(found);
-  REQUIRE(found->embedded_data);
-  const QByteArray bytes(
-      reinterpret_cast<const char*>(found->embedded_data->data()),
-      qsizetype(found->embedded_data->size()));
-  CHECK(QImage::fromData(bytes).size() == QSize(2, 2));
+  // The images that are there are read in memory, as the whole file was.
+  for(int i : {0, 4, 5, 6, 7})
+  {
+    const auto& found = mats[i]->base_color_texture.source;
+    REQUIRE(found);
+    REQUIRE(found->embedded_data);
+    const QByteArray bytes(
+        reinterpret_cast<const char*>(found->embedded_data->data()),
+        qsizetype(found->embedded_data->size()));
+    CHECK(QImage::fromData(bytes).size() == QSize(2, 2));
+  }
 
-  // The missing one has nothing to decode; neither have an empty file and a
-  // remote one.
+  // The missing one has nothing to decode; neither have an empty file and
+  // a remote one.
   for(int i : {1, 2, 3})
   {
     const auto& lost = mats[i]->base_color_texture.source;
@@ -1342,4 +1355,61 @@ TEST_CASE("glTF EXT_mesh_gpu_instancing", "[threedim][gltf][instancing]")
       }
     }
   }
+}
+
+TEST_CASE("glTF MSFT_texture_dds", "[threedim][gltf][texture]")
+{
+  TempDir tmp;
+  // 1 x 1, four bytes a pixel in the order R, G, B, A.
+  std::string dds = "DDS ";
+  const auto put = [&dds](std::initializer_list<uint32_t> words) {
+    for(uint32_t v : words)
+      dds.append(reinterpret_cast<const char*>(&v), 4);
+  };
+  put({124, 0x1007, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+  put({32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000, 0x1000, 0, 0, 0, 0});
+  put({0xFF102030});
+  tmp.write("a.dds", dds);
+  const float positions[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  tmp.write(
+      "tri.bin", std::string(reinterpret_cast<const char*>(positions), sizeof(positions)));
+
+  // The second texture has another image too, which is the one used.
+  auto parser = load_gltf(tmp.write("mesh.gltf", R"({
+"asset":{"version":"2.0"},
+"extensionsUsed":["MSFT_texture_dds"],
+"scene":0,
+"scenes":[{"nodes":[0]}],
+"nodes":[{"mesh":0}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+"materials":[
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":0},
+                          "metallicRoughnessTexture":{"index":0}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}],
+"textures":[{"extensions":{"MSFT_texture_dds":{"source":0}}},
+            {"source":1,"extensions":{"MSFT_texture_dds":{"source":0}}}],
+"images":[{"uri":"a.dds"},{"uri":"missing.png"}],
+"buffers":[{"byteLength":36,"uri":"tri.bin"}],
+"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962}],
+"accessors":[
+ {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]
+})"));
+  REQUIRE(parser);
+  REQUIRE(parser->m_raw_state);
+  REQUIRE(parser->m_raw_state->materials);
+  const auto& mats = *parser->m_raw_state->materials;
+  REQUIRE(mats.size() == 2);
+  REQUIRE(mats[0]->base_color_texture.source);
+  CHECK(
+      mats[0]->base_color_texture.source
+      == mats[0]->metallic_roughness_texture.source);
+  const auto image = score::gfx::takeDecodedTexture(*mats[0]->base_color_texture.source);
+  REQUIRE(image);
+  REQUIRE(image->size() == QSize(1, 1));
+  CHECK(image->pixelColor(0, 0) == QColor(0x30, 0x20, 0x10));
+
+  REQUIRE(mats[1]->base_color_texture.source);
+  CHECK(
+      fs::path(mats[1]->base_color_texture.source->file_path).filename()
+      == "missing.png");
 }

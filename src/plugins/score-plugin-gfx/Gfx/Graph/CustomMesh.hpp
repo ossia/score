@@ -31,9 +31,27 @@ struct DrawCommandRange
   uint32_t count{0xFFFFFFFFu};
 };
 
+//! A run of draw commands of one topology.
+struct DrawTopologyRun
+{
+  DrawCommandRange commands;
+  QRhiGraphicsPipeline::Topology topology{QRhiGraphicsPipeline::Triangles};
+};
+
+//! Draw commands and uint32 indices to draw a mesh with in place of its own.
+struct DrawIndexOverride
+{
+  QRhiBuffer* indices{};
+  std::span<const ossia::geometry::draw_command> commands;
+  //! `commands` in a buffer, for the meshes whose commands are in one.
+  QRhiBuffer* indirect{};
+};
+
 class CustomMesh : public score::gfx::Mesh
 {
   ossia::mesh_list geom;
+  // Per sub-mesh; empty when no sub-mesh has per-command topologies.
+  std::vector<std::vector<DrawTopologyRun>> m_topologyRuns;
 
   using pip = QRhiGraphicsPipeline;
   pip::Topology topology = pip::Topology::TriangleStrip;
@@ -122,16 +140,31 @@ public:
   // is what the pipeline builders that do not emit a plan expect.
   //
   // `range` restricts an indirect draw to some of its commands.
+  //
+  // `other`: commands and indices that replace those of the mesh.
   using CommandRange = DrawCommandRange;
   bool drawSingleMesh(
       std::size_t mesh_index, std::size_t buffer_offset,
       const MeshBuffers& bufs, QRhiCommandBuffer& cb,
       const FallbackBindingPlan& plan = {},
-      CommandRange range = {}) const noexcept;
+      CommandRange range = {}, const DrawIndexOverride* other = nullptr) const noexcept;
 
   //! The commands of the alpha-blended draws in a single-mesh indirect draw,
   //! from the ScenePreprocessor's _blend_draw_cmds auxiliary; empty without.
   std::optional<CommandRange> blendCommandRange() const noexcept;
+
+  //! True when some draw commands have a topology of their own
+  //! (drawTopologies): the points and lines of a scene.
+  bool hasTopologyRuns() const noexcept { return !m_topologyRuns.empty(); }
+
+  //! The commands of sub-mesh i as runs of one topology, in command order;
+  //! empty when they all have the topology of the sub-mesh.
+  std::span<const DrawTopologyRun> topologyRuns(std::size_t i) const noexcept
+  {
+    if(i < m_topologyRuns.size())
+      return m_topologyRuns[i];
+    return {};
+  }
 
   //! True when sub-mesh i shares meshes[0]'s vertex layout — the only
   //! layout the pipeline was built for; mismatching sub-meshes are

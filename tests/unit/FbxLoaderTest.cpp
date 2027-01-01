@@ -17,7 +17,8 @@
 // AssetLoader dispatches `.fbx` to. It sets generate_missing_normals and
 // normalize_normals, target axes +X/+Y/+Z with target_unit_meters = 1.0 and
 // space_conversion = ADJUST_TRANSFORMS, then walks the ufbx scene. The FBX path
-// is UNINDEXED — vertex_count = num_triangles * 3, no index buffer at all;
+// shares the corners whose attributes are all the same: uint32 indices, or no
+// index buffer at all when no two are;
 // texcoords go through verbatim with no V flip; tangents come from mikktspace
 // when normals and UVs are both present and no TANGENT channel is; the
 // attribute order is position, normal, texcoord0, color0, tangent, with absent
@@ -37,8 +38,11 @@
 // FBX container. Not exercised on a big-endian target.
 
 #include <Threedim/FbxParser.hpp>
+#include <Threedim/MeshBuffers.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
+
+#include <Gfx/Graph/TextureDecodeQueue.hpp>
 
 #include <score_test/ForkProbe.hpp>
 
@@ -236,6 +240,18 @@ std::size_t bytes_per_vertex(ossia::vertex_format f)
   }
 }
 
+std::vector<uint32_t> indices_of(const ossia::mesh_primitive& p)
+{
+  REQUIRE(p.index_buffer);
+  const auto* bd = ossia::get_if<ossia::buffer_data>(&p.index_buffer->resource);
+  REQUIRE(bd);
+  REQUIRE(bd->data);
+  CHECK(bd->usage_hint == ossia::buffer_data::usage::index_buffer);
+  std::vector<uint32_t> out(std::size_t(bd->byte_size) / sizeof(uint32_t));
+  std::memcpy(out.data(), bd->data.get(), out.size() * sizeof(uint32_t));
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Invariants every primitive the FBX path emits must satisfy, all read off
 // FbxParser.cpp rather than off any particular fixture. Applied to the
@@ -243,16 +259,31 @@ std::size_t bytes_per_vertex(ossia::vertex_format f)
 // ---------------------------------------------------------------------------
 void check_primitive_invariants(const ossia::mesh_primitive& prim)
 {
-  // Triangle list, never indexed: the extraction emits three unshared vertices
-  // per triangle, so the vertex count is always a multiple of 3 and there is no
-  // index buffer at all — the structural difference from the glTF path, which
-  // does index.
+  // Triangle list, indexed when corners share a vertex: there are then fewer
+  // vertices than corners, and each vertex is used.
   CHECK(prim.topology == ossia::primitive_topology::triangles);
-  CHECK(prim.index_type == ossia::index_format::none);
-  CHECK(prim.index_count == 0u);
-  CHECK_FALSE(prim.index_buffer);
   REQUIRE(prim.vertex_count > 0u);
-  CHECK(prim.vertex_count % 3u == 0u);
+  if(prim.index_type == ossia::index_format::none)
+  {
+    CHECK(prim.index_count == 0u);
+    CHECK_FALSE(prim.index_buffer);
+    CHECK(prim.vertex_count % 3u == 0u);
+  }
+  else
+  {
+    CHECK(prim.index_type == ossia::index_format::uint32);
+    CHECK(prim.index_count % 3u == 0u);
+    CHECK(prim.vertex_count < prim.index_count);
+    const auto indices = indices_of(prim);
+    REQUIRE(indices.size() == prim.index_count);
+    std::vector<bool> used(prim.vertex_count);
+    for(const uint32_t i : indices)
+    {
+      REQUIRE(i < prim.vertex_count);
+      used[i] = true;
+    }
+    CHECK(std::count(used.begin(), used.end(), false) == 0);
+  }
 
   // One buffer per present attribute, appended in lockstep, byte_offset always
   // 0, buffer_index the running counter.
@@ -844,7 +875,7 @@ TEST_CASE(
     }
   }
 
-  SECTION("QuadMesh: one quad face triangulates to 2 triangles -> 6 vertices")
+  SECTION("QuadMesh: one quad face triangulates to 2 triangles of 4 vertices")
   {
     const auto* node = root_named(state, "Quad");
     REQUIRE(node);
@@ -855,8 +886,11 @@ TEST_CASE(
     check_primitive_invariants(prim);
 
     // A convex n-gon triangulates to n - 2 triangles: 4 - 2 = 2, times 3
-    // vertices each.
-    CHECK(prim.vertex_count == 6u);
+    // corners each, of which the ends of the diagonal are shared.
+    CHECK(prim.vertex_count == 4u);
+    CHECK(prim.index_count == 6u);
+    const auto indices = indices_of(prim);
+    REQUIRE(indices.size() == 6u);
     REQUIRE(prim.attributes.size() == 4u);
 
     // The AABB is order-independent, so it is exact regardless of which
@@ -886,7 +920,7 @@ TEST_CASE(
     const float corners[4][3]
         = {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {0, 2, 0}};
     int seen[4] = {0, 0, 0, 0};
-    for(int v = 0; v < 6; v++)
+    for(const uint32_t v : indices)
     {
       INFO("quad vertex " << v);
       int which = -1;
@@ -1319,4 +1353,219 @@ TEST_CASE(
   // "normals + UVs implies tangents", asserted in check_primitive_invariants,
   // is the part that holds for any other .fbx someone drops in here.
   CHECK(prim.attributes.size() == 2u);
+}
+
+TEST_CASE("Corners are one vertex only when all of their attributes are the same", "[fbx]")
+{
+  using Threedim::share_vertices;
+  const auto floats = [](std::vector<float> v) {
+    return std::make_shared<std::vector<float>>(std::move(v));
+  };
+  // Two triangles of a quad: corners 0 / 3 and 2 / 4 are at the same place.
+  const std::vector<float> positions{0, 0, 0, 1, 0, 0, 1, 1, 0,
+                                     0, 0, 0, 1, 1, 0, 0, 1, 0};
+  const std::vector<float> normals{0, 0, 1, 0, 0, 1, 0, 0, 1,
+                                   0, 0, 1, 0, 0, 1, 0, 0, 1};
+  const std::vector<float> uvs{0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1};
+  const std::vector<float> colors(24, 0.5f);
+  const std::vector<float> weights{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+                                   1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  const std::vector<uint16_t> joints(24, 3);
+
+  const auto run = [&](auto pos, auto nor, auto uv, auto col, auto wei,
+                       std::vector<uint16_t> joi) {
+    auto p = floats(pos), n = floats(nor), t = floats(uv), c = floats(col),
+         w = floats(wei);
+    auto j = std::make_shared<std::vector<uint16_t>>(joi);
+    uint32_t count = 6;
+    const auto indices
+        = share_vertices(count, p, n, t, c, std::shared_ptr<std::vector<float>>{}, j, w);
+    if(!indices)
+    {
+      CHECK(count == 6u);
+      CHECK(*p == pos);
+      return count;
+    }
+    REQUIRE(indices->size() == 6u);
+    // Bit for bit, through the indices
+    const auto same = [&](const auto& kept, const auto& given) {
+      const std::size_t n = given.size() / 6;
+      REQUIRE(kept.size() == count * n);
+      for(std::size_t i = 0; i < 6; i++)
+        CHECK(
+            std::memcmp(
+                kept.data() + (*indices)[i] * n, given.data() + i * n,
+                n * sizeof(given[0]))
+            == 0);
+    };
+    same(*p, pos);
+    same(*n, nor);
+    same(*t, uv);
+    same(*c, col);
+    same(*w, wei);
+    same(*j, joi);
+    return count;
+  };
+
+  CHECK(run(positions, normals, uvs, colors, weights, joints) == 4u);
+
+  // A seam in any one attribute keeps the corner 3 apart from the corner 0.
+  auto split = positions;
+  split[9] = -0.f; // Equal to 0, but not the same bytes
+  CHECK(run(split, normals, uvs, colors, weights, joints) == 5u);
+  split = normals;
+  split[9] = 1.f;
+  CHECK(run(positions, split, uvs, colors, weights, joints) == 5u);
+  split = uvs;
+  split[6] = 0.25f;
+  CHECK(run(positions, normals, split, colors, weights, joints) == 5u);
+  split = colors;
+  split[15] = 1.f;
+  CHECK(run(positions, normals, uvs, split, weights, joints) == 5u);
+  split = weights;
+  split[13] = 0.5f;
+  CHECK(run(positions, normals, uvs, colors, split, joints) == 5u);
+  auto other_joint = joints;
+  other_joint[12] = 4;
+  CHECK(run(positions, normals, uvs, colors, weights, other_joint) == 5u);
+
+  // Nothing to share: left as it is.
+  std::vector<float> distinct(18);
+  for(int i = 0; i < 18; i++)
+    distinct[i] = float(i);
+  CHECK(run(distinct, normals, uvs, colors, weights, joints) == 6u);
+}
+
+namespace
+{
+// A 4 x 4 DXT5 image: red, its alpha between these two, the second one only for
+// a texel of the first row.
+std::string red_dds(int alpha, int other)
+{
+  std::string s = "DDS ";
+  for(uint32_t v : {124u, 0x1007u, 4u, 4u, 0u, 0u, 0u})
+    put(s, v);
+  s.append(44, '\0');
+  put(s, uint32_t(32));
+  put(s, uint32_t(4));
+  s += "DXT5";
+  s.append(20, '\0');
+  put(s, uint32_t(0x1000));
+  s.append(16, '\0');
+  put(s, uint64_t(alpha | other << 8 | 1 << 16));
+  put(s, uint32_t(0xF800F800));
+  put(s, uint32_t(0));
+  return s;
+}
+}
+
+TEST_CASE("FBX textures: found from the folder of the file, one source each, V up", "[fbx]")
+{
+  TempDir tmp;
+  fs::create_directories(tmp.dir / "tex");
+  fs::create_directories(tmp.dir / "models");
+  fs::create_directories(tmp.dir / "elsewhere");
+  tmp.write("tex/Red.dds", red_dds(255, 0));
+  tmp.write("tex/solid.dds", red_dds(255, 255));
+  tmp.write("tex/empty.dds", red_dds(0, 0));
+  tmp.write("tex/other.png", "not an image");
+  tmp.write("models/near.dds", red_dds(255, 0));
+  const auto elsewhere = tmp.write("elsewhere/far.dds", red_dds(255, 0));
+
+  // Two materials with a texture of the same file, and others with their own.
+  // The absolute paths are those of the machine that wrote the FBX, except for
+  // the last materials: a file elsewhere, and one found next to the FBX only.
+  std::string doc = ascii_tri_fbx;
+  const auto insert = [&](std::string_view before, const std::string& text) {
+    const auto at = doc.rfind(before);
+    REQUIRE(at != std::string::npos);
+    doc.insert(at, text);
+  };
+  std::string objects, links;
+  const std::string files[] = {"red.dds", "red.dds", "other.png", "solid.dds",
+                               "empty.dds", "", ""};
+  for(int i = 0; i < 7; i++)
+  {
+    const auto n = std::to_string(i);
+    const std::string& file = files[i];
+    const std::string absolute
+        = i == 6   ? "C:\\nowhere\\Near.dds"
+          : i == 5 ? std::string(elsewhere)
+                   : "C:\\nowhere\\tex\\" + file;
+    const std::string relative = i == 6   ? "..\\gone\\near.dds"
+                                 : i == 5 ? "..\\gone\\far.dds"
+                                          : "..\\tex\\" + file;
+    objects += "\tMaterial: 300" + n + ", \"Material::m" + n
+               + "\", \"\" {\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\t}\n"
+                 "\tTexture: 400" + n + ", \"Texture::t" + n
+               + "\", \"\" {\n\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n"
+                 "\t\tFileName: \"" + absolute
+               + "\"\n\t\tRelativeFilename: \"" + relative + "\"\n\t}\n";
+    links += "\tC: \"OO\",300" + n + ",2000\n\tC: \"OP\",400" + n + ",300" + n
+             + ", \"DiffuseColor\"\n";
+  }
+  insert("}\nConnections:", objects);
+  insert("}\n", links);
+  // Each material on a triangle of its own
+  const auto replace = [&](std::string_view what, std::string_view with) {
+    const auto at = doc.find(what);
+    REQUIRE(at != std::string::npos);
+    doc.replace(at, what.size(), with);
+  };
+  replace("PolygonVertexIndex: *3 {\n\t\t\ta: 0,1,-3", 
+          "PolygonVertexIndex: *21 {\n\t\t\ta: 0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3,0,1,-3");
+  replace("GeometryVersion: 124\n", R"(GeometryVersion: 124
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *7 {
+				a: 0,1,2,3,4,5,6
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+)");
+
+  const auto parser = load_fbx(tmp.write("models/textured.fbx", doc));
+  REQUIRE(parser);
+  REQUIRE(parser->m_raw_state);
+  REQUIRE(parser->m_raw_state->materials);
+  const auto& mats = *parser->m_raw_state->materials;
+  REQUIRE(mats.size() == 7u);
+  for(int i = 0; i < 5; i++)
+  {
+    const auto& t = mats[i]->base_color_texture;
+    REQUIRE(t.source);
+    CHECK(fs::exists(t.source->file_path));
+    CHECK(fs::weakly_canonical(t.source->file_path).parent_path()
+        == fs::weakly_canonical(tmp.dir / "tex"));
+    // The first row of an image is its top one, and V = 0 its bottom.
+    CHECK(t.uv_transform.offset[1] == 1.f);
+    CHECK(t.uv_transform.scale[1] == -1.f);
+    CHECK(t.uv_transform.scale[0] == 1.f);
+  }
+  CHECK(mats[0]->base_color_texture.source == mats[1]->base_color_texture.source);
+  CHECK(mats[0]->base_color_texture.source != mats[2]->base_color_texture.source);
+  CHECK(fs::equivalent(mats[5]->base_color_texture.source->file_path, elsewhere));
+  CHECK(fs::equivalent(
+      mats[6]->base_color_texture.source->file_path, tmp.dir / "models/near.dds"));
+  // The alpha of a DDS base colour is a cut-out, unless it says nothing.
+  CHECK(mats[0]->alpha == ossia::alpha_mode::mask);
+  CHECK(mats[3]->alpha == ossia::alpha_mode::opaque_);
+  CHECK(mats[4]->alpha == ossia::alpha_mode::opaque_);
+  CHECK(mats[2]->alpha == ossia::alpha_mode::opaque_);
+
+  // The DDS was given to the task pool.
+  const auto image
+      = score::gfx::takeDecodedTexture(*mats[0]->base_color_texture.source);
+  REQUIRE(image);
+  CHECK(image->pixelColor(1, 1) == QColor(255, 0, 0));
+  CHECK(!score::gfx::takeDecodedTexture(*mats[2]->base_color_texture.source));
 }

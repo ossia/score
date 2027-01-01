@@ -2593,6 +2593,7 @@ void RenderedRawRasterPipelineNode::initState(
     RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
   QRhi& rhi = *renderer.state.rhi;
+  m_pipelineRhi = &rhi;
   dropCameraInletGeometry();
 
   {
@@ -2855,7 +2856,7 @@ void RenderedRawRasterPipelineNode::removeOutputPass(RenderList& renderer, Edge&
   auto it = ossia::find_if(m_passes, [&](auto& p) { return p.first == &edge; });
   if(it != m_passes.end())
   {
-    releaseBlendPassPipeline(it->second.p.pipeline);
+    releaseDerivedPipelines(it->second.p.pipeline);
     it->second.p.release();
     if(it->second.processUBO)
       it->second.processUBO->deleteLater();
@@ -2882,7 +2883,7 @@ void RenderedRawRasterPipelineNode::removeOutputPass(RenderList& renderer, Edge&
       auto mrtIt = ossia::find_if(m_passes, [](auto& p) { return p.first == nullptr; });
       if(mrtIt != m_passes.end())
       {
-        releaseBlendPassPipeline(mrtIt->second.p.pipeline);
+        releaseDerivedPipelines(mrtIt->second.p.pipeline);
         mrtIt->second.p.release();
         if(mrtIt->second.processUBO)
           mrtIt->second.processUBO->deleteLater();
@@ -2913,7 +2914,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
 
     for(auto& [edge, pass] : m_passes)
     {
-      releaseBlendPassPipeline(pass.p.pipeline);
+      releaseDerivedPipelines(pass.p.pipeline);
       pass.p.release();
 
       if(pass.processUBO)
@@ -3006,6 +3007,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
     m_hasMRT = false;
   }
 
+  releasePointDraws();
   m_mesh = nullptr;
   m_meshbufs = {};
   m_blit.mesh = nullptr;
@@ -3078,7 +3080,6 @@ void RenderedRawRasterPipelineNode::removeInputEdge(RenderList& renderer, Edge& 
 void RenderedRawRasterPipelineNode::init(
     RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
-  m_blendPassRhi = renderer.state.rhi;
   initState(renderer, res);
 
   // Procedural shaders (gl_VertexIndex + VERTEX_COUNT) don't need an
@@ -3468,7 +3469,7 @@ void RenderedRawRasterPipelineNode::update(
   {
     for(auto& pass : m_passes)
     {
-      releaseBlendPassPipeline(pass.second.p.pipeline);
+      releaseDerivedPipelines(pass.second.p.pipeline);
       pass.second.p.release();
       if(pass.second.processUBO)
         pass.second.processUBO->deleteLater();
@@ -3541,6 +3542,7 @@ void RenderedRawRasterPipelineNode::update(
   // The draw commands or the pipelines are others than those it ran for.
   if(geometryChanged || mustRecreatePasses)
     m_countClampedFrame = -1;
+  updatePointDraws(renderer, res, geometryChanged || mustRecreatePasses);
 
   // The node's own targets have one size, whoever asks for the picture.
   QSize sz = renderer.renderSize(edge);
@@ -3905,7 +3907,11 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
        && m_meshbufs.indirectDrawBuffer && m_meshbufs.indirectCountBuffer)
     {
       const char* why = nullptr;
-      if(!m_meshbufs.gpuIndirectCountSupported)
+      // Draws of a part of the commands (the runs of a topology, the blended
+      // ones) have no count of their own: they read the clamped commands.
+      const auto* cm = dynamic_cast<const CustomMesh*>(m_mesh);
+      const bool ranges = cm && (cm->hasTopologyRuns() || cm->blendCommandRange());
+      if(!m_meshbufs.gpuIndirectCountSupported || ranges)
       {
         m_meshbufs.clampedIndirectBuffer = m_countClamp.run(
             renderer.state, cb, updateBatch,
@@ -3921,7 +3927,7 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
       // One line per change of path; GfxIndirectFallbackLadder.cpp and
       // GfxIndirectDrawBench.cpp capture it as the positive control of the
       // path the count took.
-      const int path = m_meshbufs.gpuIndirectCountSupported ? 1 : why ? 2 : 3;
+      const int path = why ? 2 : m_meshbufs.gpuIndirectCountSupported && !ranges ? 1 : 3;
       if(path != m_countPathLogged || why != m_countClampLastRefusal)
       {
         m_countPathLogged = path;
@@ -4496,63 +4502,271 @@ void RenderedRawRasterPipelineNode::process(int32_t port, const ossia::transform
 QRhiGraphicsPipeline*
 RenderedRawRasterPipelineNode::blendPassPipeline(QRhiGraphicsPipeline& pipeline)
 {
-  if(auto it = m_blendPassPipelines.find(&pipeline); it != m_blendPassPipelines.end())
-    return it->second;
-
   // Shadow casters and depth pre-passes do not blend: their blended draws
   // keep writing depth.
   const bool blends = std::any_of(
       pipeline.cbeginTargetBlends(), pipeline.cendTargetBlends(),
       [](const QRhiGraphicsPipeline::TargetBlend& b) { return b.enable; });
-  QRhiGraphicsPipeline* ps{};
-  if(blends && m_blendPassRhi && pipeline.hasDepthTest() && pipeline.hasDepthWrite())
-  {
-    ps = m_blendPassRhi->newGraphicsPipeline();
-    ps->setName("RenderedRawRasterPipelineNode::blendPass");
-    ps->setFlags(pipeline.flags());
-    ps->setTopology(pipeline.topology());
-    ps->setCullMode(pipeline.cullMode());
-    ps->setFrontFace(pipeline.frontFace());
-    ps->setTargetBlends(pipeline.cbeginTargetBlends(), pipeline.cendTargetBlends());
-    ps->setDepthTest(true);
-    ps->setDepthWrite(false);
-    ps->setDepthOp(pipeline.depthOp());
-    ps->setStencilTest(pipeline.hasStencilTest());
-    ps->setStencilFront(pipeline.stencilFront());
-    ps->setStencilBack(pipeline.stencilBack());
-    ps->setStencilReadMask(pipeline.stencilReadMask());
-    ps->setStencilWriteMask(pipeline.stencilWriteMask());
-    ps->setSampleCount(pipeline.sampleCount());
-    ps->setLineWidth(pipeline.lineWidth());
-    ps->setDepthBias(pipeline.depthBias());
-    ps->setSlopeScaledDepthBias(pipeline.slopeScaledDepthBias());
-    ps->setPatchControlPointCount(pipeline.patchControlPointCount());
-    ps->setPolygonMode(pipeline.polygonMode());
+  if(!blends || !pipeline.hasDepthTest() || !pipeline.hasDepthWrite())
+    return nullptr;
+  return derivedPipeline(pipeline, pipeline.topology(), false);
+}
+
+QRhiGraphicsPipeline* RenderedRawRasterPipelineNode::derivedPipeline(
+    QRhiGraphicsPipeline& pipeline, QRhiGraphicsPipeline::Topology topology,
+    bool depthWrite)
+{
+  if(topology == pipeline.topology() && depthWrite == pipeline.hasDepthWrite())
+    return &pipeline;
+  for(const auto& d : m_derivedPipelines)
+    if(d.base == &pipeline && d.topology == topology && d.depthWrite == depthWrite)
+      return d.pipeline;
+  if(!m_pipelineRhi)
+    return nullptr;
+
+  auto* ps = m_pipelineRhi->newGraphicsPipeline();
+  ps->setName("RenderedRawRasterPipelineNode::derived");
+  ps->setFlags(pipeline.flags());
+  ps->setCullMode(pipeline.cullMode());
+  ps->setFrontFace(pipeline.frontFace());
+  ps->setTargetBlends(pipeline.cbeginTargetBlends(), pipeline.cendTargetBlends());
+  ps->setDepthTest(pipeline.hasDepthTest());
+  ps->setDepthWrite(depthWrite);
+  ps->setDepthOp(pipeline.depthOp());
+  ps->setStencilTest(pipeline.hasStencilTest());
+  ps->setStencilFront(pipeline.stencilFront());
+  ps->setStencilBack(pipeline.stencilBack());
+  ps->setStencilReadMask(pipeline.stencilReadMask());
+  ps->setStencilWriteMask(pipeline.stencilWriteMask());
+  ps->setSampleCount(pipeline.sampleCount());
+  ps->setLineWidth(pipeline.lineWidth());
+  ps->setDepthBias(pipeline.depthBias());
+  ps->setSlopeScaledDepthBias(pipeline.slopeScaledDepthBias());
+  ps->setPatchControlPointCount(pipeline.patchControlPointCount());
+  ps->setPolygonMode(pipeline.polygonMode());
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    ps->setMultiViewCount(pipeline.multiViewCount());
+  ps->setMultiViewCount(pipeline.multiViewCount());
 #endif
-    ps->setShaderStages(pipeline.cbeginShaderStages(), pipeline.cendShaderStages());
-    ps->setVertexInputLayout(pipeline.vertexInputLayout());
-    ps->setShaderResourceBindings(pipeline.shaderResourceBindings());
-    ps->setRenderPassDescriptor(pipeline.renderPassDescriptor());
-    if(!ps->create())
-    {
-      delete ps;
-      ps = nullptr;
-    }
+  ps->setShaderStages(pipeline.cbeginShaderStages(), pipeline.cendShaderStages());
+  ps->setVertexInputLayout(pipeline.vertexInputLayout());
+  ps->setShaderResourceBindings(pipeline.shaderResourceBindings());
+  ps->setRenderPassDescriptor(pipeline.renderPassDescriptor());
+  setSupportedTopology(*ps, topology);
+  if(drawsUnsupportedFan(*ps) || !ps->create())
+  {
+    delete ps;
+    ps = nullptr;
   }
-  m_blendPassPipelines[&pipeline] = ps;
+  m_derivedPipelines.push_back({&pipeline, topology, depthWrite, ps});
   return ps;
 }
 
-void RenderedRawRasterPipelineNode::releaseBlendPassPipeline(
+void RenderedRawRasterPipelineNode::releaseDerivedPipelines(
     QRhiGraphicsPipeline* pipeline)
 {
-  if(auto it = m_blendPassPipelines.find(pipeline); it != m_blendPassPipelines.end())
+  std::erase_if(m_derivedPipelines, [&](const DerivedPipeline& d) {
+    if(d.base != pipeline)
+      return false;
+    if(d.pipeline)
+      d.pipeline->deleteLater();
+    return true;
+  });
+}
+
+void RenderedRawRasterPipelineNode::drawTopologyRuns(
+    const CustomMesh& mesh, QRhiGraphicsPipeline& pipeline,
+    const QRhiViewport& viewport, QRhiShaderResourceBindings& srb,
+    QRhiCommandBuffer& cb, const FallbackBindingPlan& plan)
+{
+  using Topology = QRhiGraphicsPipeline::Topology;
+  const auto& desc = n.descriptor();
+  // A shader that declares it draws triangles gets the triangles. One drawn in
+  // several views has no point size (libisf writes it for a declared points
+  // topology only), which leaves the size of a point undefined.
+  const bool triangles = desc.default_state.topology.has_value();
+  const bool points = desc.multiview_count < 2;
+  const auto drawn = [&](Topology t) {
+    if(t == QRhiGraphicsPipeline::Points)
+      return points && !triangles;
+    return t == pipeline.topology() || !triangles;
+  };
+
+  QRhiGraphicsPipeline* bound = &pipeline;
+  const auto draw = [&](std::size_t i, std::size_t base, Topology t, bool depthWrite,
+                        uint32_t first, uint32_t end) {
+    if(first >= end)
+      return;
+    auto* ps = derivedPipeline(pipeline, t, depthWrite);
+    if(!ps)
+      return;
+    if(ps != bound)
+    {
+      cb.setGraphicsPipeline(ps);
+      cb.setViewport(viewport);
+      cb.setShaderResources(&srb);
+      bound = ps;
+    }
+    mesh.drawSingleMesh(i, base, m_meshbufs, cb, plan, {first, end - first});
+  };
+
+  const bool depthWrite = pipeline.hasDepthWrite();
+  // Empty when the blended draws need no pass of their own.
+  uint32_t blendFirst = 0, blendEnd = 0;
+  if(const auto blended = mesh.blendCommandRange();
+     blended && blendPassPipeline(pipeline))
   {
-    if(it->second)
-      it->second->deleteLater();
-    m_blendPassPipelines.erase(it);
+    blendFirst = blended->first;
+    blendEnd = blended->first + blended->count;
+  }
+
+  const auto& meshes = mesh.meshList().meshes;
+  std::size_t base = 0;
+  for(std::size_t i = 0; i < meshes.size(); base += meshes[i].buffers.size(), ++i)
+  {
+    if(!mesh.subMeshLayoutMatchesFirst(i))
+      continue;
+    const auto runs = mesh.topologyRuns(i);
+    if(runs.empty())
+    {
+      draw(i, base, pipeline.topology(), depthWrite, 0u, 0xFFFFFFFFu);
+      continue;
+    }
+
+    // One topology after the other: a pipeline is bound once.
+    for(const Topology t :
+        {QRhiGraphicsPipeline::Triangles, QRhiGraphicsPipeline::TriangleStrip,
+         QRhiGraphicsPipeline::TriangleFan, QRhiGraphicsPipeline::Lines,
+         QRhiGraphicsPipeline::LineStrip, QRhiGraphicsPipeline::Points})
+    {
+      if(!drawn(t))
+        continue;
+      for(const auto& run : runs)
+      {
+        if(run.topology != t)
+          continue;
+        const uint32_t first = run.commands.first;
+        const uint32_t end = first + run.commands.count;
+        if(blendFirst == blendEnd)
+        {
+          draw(i, base, t, depthWrite, first, end);
+          continue;
+        }
+        draw(i, base, t, depthWrite, first, std::min(end, blendFirst));
+        draw(i, base, t, depthWrite, std::max(first, blendEnd), end);
+      }
+    }
+    // The blended draws in their order, from back to front.
+    for(const auto& run : runs)
+    {
+      const uint32_t first = run.commands.first;
+      const uint32_t end = first + run.commands.count;
+      if(drawn(run.topology))
+        draw(
+            i, base, run.topology, false, std::max(first, blendFirst),
+            std::min(end, blendEnd));
+    }
+  }
+}
+
+void RenderedRawRasterPipelineNode::releasePointDraws()
+{
+  m_pointDraws.clear();
+  m_pointDrawsMade = false;
+  for(auto** buf : {&m_pointIndices, &m_pointCommands})
+    if(*buf)
+      std::exchange(*buf, nullptr)->deleteLater();
+}
+
+void RenderedRawRasterPipelineNode::updatePointDraws(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, bool changed)
+{
+  const auto* mesh = dynamic_cast<const CustomMesh*>(m_mesh);
+  const bool points = mesh && ossia::any_of(m_passes, [](const auto& pass) {
+    const auto* ps = pass.second.p.pipeline;
+    return ps && ps->topology() == QRhiGraphicsPipeline::Points;
+  });
+  if(!points)
+  {
+    releasePointDraws();
+    return;
+  }
+  if(!changed && m_pointDrawsMade)
+    return;
+  m_pointDrawsMade = true;
+  if(!m_pointDraws.update(mesh->meshList()))
+    return;
+
+  const auto upload = [&](QRhiBuffer*& buf, QRhiBuffer::UsageFlags usage,
+                          const char* name, const void* data, std::size_t bytes) {
+    if(!buf || buf->size() < bytes)
+    {
+      if(buf)
+        buf->deleteLater();
+      buf = renderer.state.rhi->newBuffer(QRhiBuffer::Static, usage, quint32(bytes));
+      buf->setName(name);
+      if(!buf->create())
+      {
+        delete std::exchange(buf, nullptr);
+        return;
+      }
+    }
+    res.uploadStaticBuffer(buf, 0, quint32(bytes), data);
+  };
+
+  const auto vertices = m_pointDraws.vertices();
+  if(vertices.empty())
+    return;
+  upload(
+      m_pointIndices, QRhiBuffer::IndexBuffer, "RawRaster::point_indices",
+      vertices.data(), vertices.size_bytes());
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  // Like the commands of the mesh, those of its points are in a buffer.
+  static_assert(
+      sizeof(ossia::geometry::draw_command) == MeshBuffers::indirect_record_stride);
+  if(const auto* draws = m_pointDraws.mesh(0);
+     draws && m_meshbufs.useIndirectDraw && m_meshbufs.gpuIndirectSupported)
+    upload(
+        m_pointCommands, QRhiBuffer::IndirectBuffer, "RawRaster::point_commands",
+        draws->commands.data(),
+        draws->commands.size() * sizeof(ossia::geometry::draw_command));
+#endif
+}
+
+void RenderedRawRasterPipelineNode::drawMesh(
+    const CustomMesh& mesh, std::size_t i, std::size_t base,
+    const QRhiGraphicsPipeline& pipeline, QRhiCommandBuffer& cb,
+    const FallbackBindingPlan& plan, DrawCommandRange range) const
+{
+  const auto* points = pipeline.topology() == QRhiGraphicsPipeline::Points && m_pointIndices
+                           ? m_pointDraws.mesh(i)
+                           : nullptr;
+  // Otherwise the GPU wrote the commands or their count.
+  const bool indirect = mesh.meshList().meshes[i].indirect_count.handle;
+  if(!points || (m_meshbufs.useIndirectDraw && !indirect)
+     || m_meshbufs.indirectCountBuffer)
+  {
+    mesh.drawSingleMesh(i, base, m_meshbufs, cb, plan, range);
+    return;
+  }
+
+  const DrawIndexOverride other{
+      .indices = m_pointIndices,
+      .commands = points->commands,
+      .indirect = indirect && i == 0 ? m_pointCommands : nullptr};
+  // In the order of the commands: the blended ones are sorted.
+  const auto& listed = points->listed;
+  const auto count = uint32_t(listed.size());
+  uint32_t c = std::min(range.first, count);
+  const uint32_t end = c + std::min(range.count, count - c);
+  while(c < end)
+  {
+    uint32_t next = c + 1;
+    while(next < end && listed[next] == listed[c])
+      next++;
+    mesh.drawSingleMesh(
+        i, base, m_meshbufs, cb, plan, {c, next - c}, listed[c] ? &other : nullptr);
+    c = next;
   }
 }
 
@@ -4663,38 +4877,38 @@ void RenderedRawRasterPipelineNode::drawWithPerMeshAuxRebind(
   // every other one, without depth write, when the pipeline blends.
   if(auto* cm = dynamic_cast<const CustomMesh*>(m_mesh))
   {
+    // Points and lines among the draws of a scene keep their topology, unless
+    // the Mode control or the shader asks for points or lines everywhere.
+    if(cm->hasTopologyRuns() && pipeline.topology() == QRhiGraphicsPipeline::Triangles)
+    {
+      drawTopologyRuns(*cm, pipeline, viewport, srb, cb, plan);
+      return;
+    }
     if(const auto blended = cm->blendCommandRange())
     {
       if(auto* blendPass = blendPassPipeline(pipeline))
       {
-        cm->drawSingleMesh(0, 0, m_meshbufs, cb, plan, {0, blended->first});
-        cm->drawSingleMesh(
-            0, 0, m_meshbufs, cb, plan, {blended->first + blended->count});
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, {0, blended->first});
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, {blended->first + blended->count});
         cb.setGraphicsPipeline(blendPass);
         cb.setViewport(viewport);
         cb.setShaderResources(&srb);
-        cm->drawSingleMesh(0, 0, m_meshbufs, cb, plan, *blended);
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, *blended);
         return;
       }
     }
+    // With the plan: the pipeline was built for a compacted binding set,
+    // and/or the shader declared "REQUIRED: false" VERTEX_INPUTS whose
+    // semantics are missing from upstream geometry.
+    const auto& meshes = cm->meshList().meshes;
+    std::size_t base = 0;
+    for(std::size_t i = 0; i < meshes.size(); base += meshes[i].buffers.size(), ++i)
+      if(cm->subMeshLayoutMatchesFirst(i))
+        drawMesh(*cm, i, base, pipeline, cb, plan);
   }
-  if(m_mesh)
+  else if(m_mesh)
   {
-    // Plan-aware draw: the pipeline was built for a compacted binding
-    // set, and/or the shader declared "REQUIRED: false" VERTEX_INPUTS
-    // whose semantics are missing from upstream geometry. Plain
-    // pass-through otherwise (zero overhead when the plan is empty).
-    if(!plan.empty())
-    {
-      if(auto* cm2 = dynamic_cast<const CustomMesh*>(m_mesh))
-        cm2->drawWithFallbackBindings(m_meshbufs, cb, plan);
-      else
-        m_mesh->draw(m_meshbufs, cb);
-    }
-    else
-    {
-      m_mesh->draw(m_meshbufs, cb);
-    }
+    m_mesh->draw(m_meshbufs, cb);
   }
 }
 

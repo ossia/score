@@ -502,6 +502,9 @@ public:
       // here, by name).
       for(const auto& aux : mesh.auxiliary)
       {
+        // A mark, without a buffer
+        if(aux.name == "_undeclared_topology")
+          continue;
         QRhiBuffer* qb = nullptr;
         if(aux.buffer >= 0 && aux.buffer < int(mesh.buffers.size()))
           if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(

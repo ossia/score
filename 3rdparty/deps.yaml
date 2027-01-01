@@ -99,6 +99,14 @@ deps:
   - name: libossia
     upstream: ossia/libossia
 
+  - name: bcdec
+    upstream: iOrange/bcdec
+    upstream_sha: "80859ed3b7af"
+
+  - name: meshoptimizer
+    upstream: zeux/meshoptimizer
+    upstream_version: "v1.3"
+
   - name: hap
     upstream: Vidvox/hap
     upstream_sha: "d847f6bbd3be"

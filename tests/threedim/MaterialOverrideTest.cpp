@@ -17,6 +17,7 @@
 //   - an unchanged tick must NOT re-dirty — the plugin's established
 //     defect class (cf. TagAs).
 
+#include <Threedim/AssetImages.hpp>
 #include <Threedim/MaterialOverride.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -287,6 +288,42 @@ TEST_CASE("a configured override neither rebuilds nor re-bumps on idle ticks",
 }
 
 // ============================================================ texture handles
+
+TEST_CASE("a wired texture is not turned as the image of the file was",
+          "[threedim][material_override]")
+{
+  // An FBX or an OBJ, with V up its images, and a glTF with a transform of its
+  // own: only the first one was turned by the loader.
+  auto up = make_material(0.10f, 51), gltf = make_material(0.20f, 52);
+  ossia::texture_source source;
+  source.file_path = "albedo.png";
+  source.mime_type = "image/png";
+  source.mime_type += Threedim::v_up_parameter;
+  up->base_color_texture.source
+      = std::make_shared<const ossia::texture_source>(source);
+  for(auto* m : {up.get(), gltf.get()})
+  {
+    m->base_color_texture.uv_transform.scale[0] = 3.f;
+    m->base_color_texture.uv_transform.scale[1] = 2.f;
+    m->base_color_texture.uv_transform.offset[1] = 0.25f;
+  }
+  Threedim::setVUp(up->base_color_texture);
+  REQUIRE(up->base_color_texture.uv_transform.scale[1] == -2.f);
+
+  int t1{};
+  Threedim::MaterialOverride n;
+  n.inputs.scene_in.scene.state = make_state({up, gltf});
+  n.inputs.base_color_tex.texture.handle = &t1;
+  n();
+  for(int i : {0, 1})
+  {
+    const auto& t = mat_of(*n.outputs.scene_out.scene.state, i).base_color_texture;
+    CHECK(t.texture.native_handle == &t1);
+    CHECK(t.uv_transform.scale[0] == 3.f);
+    CHECK(t.uv_transform.scale[1] == 2.f);
+    CHECK(t.uv_transform.offset[1] == 0.25f);
+  }
+}
 
 TEST_CASE("a wired texture becomes a source-less DYNAMIC ref on the clone",
           "[threedim][material_override]")
