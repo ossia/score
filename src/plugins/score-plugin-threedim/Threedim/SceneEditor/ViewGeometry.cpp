@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace Gfx::SceneEditor
 {
@@ -462,32 +463,184 @@ struct Extractor
 };
 }
 
-float ViewGeometry::intersect(QVector3D origin, QVector3D direction) const
+namespace
+{
+//! Fewer triangles than this are all looked at.
+constexpr std::size_t maxLeafTriangles = 16;
+
+struct Centre
+{
+  float at[3];
+  uint32_t triangle;
+};
+
+struct BoxBuilder
+{
+  ViewGeometry& g;
+  std::vector<Centre>& centres;
+
+  //! Returns the number of the box it made.
+  uint32_t build(std::size_t first, std::size_t count)
+  {
+    const auto self = uint32_t(g.boxes.size());
+    g.boxes.emplace_back();
+    ViewGeometry::Box box{
+        .lo = {1e30f, 1e30f, 1e30f}, .first = uint32_t(first), .hi = {-1e30f, -1e30f, -1e30f}, .count = 0};
+    if(count <= maxLeafTriangles)
+    {
+      box.count = uint32_t(count);
+      for(std::size_t i = first; i < first + count; i++)
+        for(int k = 0; k < 3; k++)
+        {
+          const auto& p = g.vertices[g.indices[3 * std::size_t(centres[i].triangle) + k]].position;
+          for(int c = 0; c < 3; c++)
+          {
+            box.lo[c] = std::min(box.lo[c], p[c]);
+            box.hi[c] = std::max(box.hi[c], p[c]);
+          }
+        }
+    }
+    else
+    {
+      // In two halves, along the longest side.
+      float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+      const auto begin = centres.begin() + std::ptrdiff_t(first);
+      for(auto it = begin; it != begin + std::ptrdiff_t(count); ++it)
+        for(int c = 0; c < 3; c++)
+        {
+          lo[c] = std::min(lo[c], it->at[c]);
+          hi[c] = std::max(hi[c], it->at[c]);
+        }
+      int axis = 0;
+      for(int c = 1; c < 3; c++)
+        if(hi[c] - lo[c] > hi[axis] - lo[axis])
+          axis = c;
+      const std::size_t half = count / 2;
+      std::nth_element(
+          begin, begin + std::ptrdiff_t(half), begin + std::ptrdiff_t(count),
+          [axis](const Centre& a, const Centre& b) { return a.at[axis] < b.at[axis]; });
+      const uint32_t one = build(first, half);
+      const uint32_t two = build(first + half, count - half);
+      box.first = two;
+      for(int c = 0; c < 3; c++)
+      {
+        box.lo[c] = std::min(g.boxes[one].lo[c], g.boxes[two].lo[c]);
+        box.hi[c] = std::max(g.boxes[one].hi[c], g.boxes[two].hi[c]);
+      }
+    }
+    g.boxes[self] = box;
+    return self;
+  }
+};
+
+//! Whether a ray enters a box before `best` (negative: anywhere ahead).
+bool entersBox(
+    const ViewGeometry::Box& box, const QVector3D& origin, const QVector3D& direction,
+    float best)
+{
+  float from = 0.f, to = best < 0.f ? std::numeric_limits<float>::infinity() : best;
+  for(int c = 0; c < 3; c++)
+  {
+    if(direction[c] == 0.f)
+    {
+      if(origin[c] < box.lo[c] || origin[c] > box.hi[c])
+        return false;
+      continue;
+    }
+    const float a = (box.lo[c] - origin[c]) / direction[c];
+    const float b = (box.hi[c] - origin[c]) / direction[c];
+    from = std::max(from, std::min(a, b));
+    to = std::min(to, std::max(a, b));
+  }
+  // A flat box is entered where it is left, up to the rounding.
+  return from <= to + 1e-5f * std::abs(to);
+}
+}
+
+void ViewGeometry::buildBoxes()
+{
+  boxes.clear();
+  order.clear();
+  const std::size_t n = triangles();
+  if(n <= maxLeafTriangles)
+    return;
+  std::vector<Centre> centres(n);
+  for(std::size_t t = 0; t < n; t++)
+  {
+    const auto& a = vertices[indices[3 * t]].position;
+    const auto& b = vertices[indices[3 * t + 1]].position;
+    const auto& c = vertices[indices[3 * t + 2]].position;
+    for(int k = 0; k < 3; k++)
+    {
+      // An order is needed: what is not a number has none.
+      const float sum = a[k] + b[k] + c[k];
+      centres[t].at[k] = std::isfinite(sum) ? sum : 0.f;
+    }
+    centres[t].triangle = uint32_t(t);
+  }
+  boxes.reserve(4 * n / maxLeafTriangles);
+  BoxBuilder{*this, centres}.build(0, n);
+  boxes.shrink_to_fit();
+  order.reserve(n);
+  for(const auto& c : centres)
+    order.push_back(c.triangle);
+}
+
+float ViewGeometry::intersect(
+    QVector3D origin, QVector3D direction, std::size_t* tested) const
 {
   float best = -1.f;
-  for(std::size_t k = 0; k + 2 < indices.size(); k += 3)
-  {
-    const auto& a = vertices[indices[k]].position;
-    const auto& b = vertices[indices[k + 1]].position;
-    const auto& c = vertices[indices[k + 2]].position;
+  const auto test = [&](std::size_t triangle) {
+    if(tested)
+      ++*tested;
+    const auto& a = vertices[indices[3 * triangle]].position;
+    const auto& b = vertices[indices[3 * triangle + 1]].position;
+    const auto& c = vertices[indices[3 * triangle + 2]].position;
     const QVector3D pa{a[0], a[1], a[2]};
     const QVector3D e1 = QVector3D{b[0], b[1], b[2]} - pa, e2 = QVector3D{c[0], c[1], c[2]} - pa;
     const QVector3D h = QVector3D::crossProduct(direction, e2);
     const float det = QVector3D::dotProduct(e1, h);
     if(std::abs(det) < 1e-12f)
-      continue;
+      return;
     const float inv = 1.f / det;
     const QVector3D s = origin - pa;
     const float u = inv * QVector3D::dotProduct(s, h);
     if(u < 0.f || u > 1.f)
-      continue;
+      return;
     const QVector3D q = QVector3D::crossProduct(s, e1);
     const float v = inv * QVector3D::dotProduct(direction, q);
     if(v < 0.f || u + v > 1.f)
-      continue;
+      return;
     const float t = inv * QVector3D::dotProduct(e2, q);
     if(t > 1e-6f && (best < 0.f || t < best))
       best = t;
+  };
+
+  if(boxes.empty())
+  {
+    for(std::size_t t = 0, n = triangles(); t < n; t++)
+      test(t);
+    return best;
+  }
+
+  // Each level halves the triangles: never deeper than their number has bits.
+  std::array<uint32_t, 64> waiting;
+  std::size_t count = 0;
+  waiting[count++] = 0;
+  while(count > 0)
+  {
+    const uint32_t i = waiting[--count];
+    const Box& box = boxes[i];
+    if(!entersBox(box, origin, direction, best))
+      continue;
+    if(box.count > 0)
+    {
+      for(uint32_t k = box.first; k < box.first + box.count; k++)
+        test(order[k]);
+      continue;
+    }
+    waiting[count++] = box.first;
+    waiting[count++] = i + 1;
   }
   return best;
 }
@@ -529,6 +682,7 @@ extractViewGeometry(const ossia::scene_state& scene, std::size_t maxTriangles)
     if(r)
       e.node(*r, {}, 0);
   e.finish();
+  res->buildBoxes();
   return res;
 }
 

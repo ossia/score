@@ -1945,6 +1945,47 @@ TEST_CASE("View geometry: one large primitive keeps to the limit of triangles", 
   CHECK(view->boundsMax.x() == 1000.f);
 }
 
+TEST_CASE("View geometry: a click looks at few triangles of a large file", "[scene_editor]")
+{
+  std::mt19937 rng{7};
+  std::uniform_real_distribution<float> place{-50.f, 50.f}, size{-1.f, 1.f};
+  std::vector<float> positions;
+  constexpr int count = 50'000;
+  // A floor of its own, flat, under a cloud of triangles.
+  for(int i = 0; i < count; i++)
+  {
+    const bool floor = i % 2;
+    const float at[3] = {place(rng), floor ? -60.f : place(rng), place(rng)};
+    for(int k = 0; k < 3; k++)
+      for(int c = 0; c < 3; c++)
+        positions.push_back(at[c] + (floor && c == 1 ? 0.f : size(rng)));
+  }
+  const auto view = extractViewGeometry(triangleSoup(std::move(positions)));
+  REQUIRE(view->triangles() == count);
+
+  // The same triangles without the tree: all are looked at.
+  ViewGeometry plain = *view;
+  plain.boxes.clear();
+  std::size_t tested = 0, all = 0;
+  int hits = 0;
+  constexpr int rays = 200;
+  for(int i = 0; i < rays; i++)
+  {
+    const QVector3D origin{place(rng), 80.f, place(rng)};
+    // Some of them along an axis.
+    const QVector3D direction
+        = i % 4 ? (QVector3D{place(rng), -60.f, place(rng)} - origin).normalized()
+                : QVector3D{0.f, -1.f, 0.f};
+    const float expected = plain.intersect(origin, direction, &all);
+    REQUIRE(view->intersect(origin, direction, &tested) == expected);
+    hits += expected > 0.f;
+  }
+  CHECK(hits > rays / 4);
+  CHECK(all == std::size_t(rays) * count);
+  CAPTURE(tested / rays);
+  CHECK(tested < all / 50);
+}
+
 TEST_CASE("Cloud points: a plain point cloud keeps its colours and has no width", "[scene_editor]")
 {
   using C = ossia::primitive_cloud_component::column;

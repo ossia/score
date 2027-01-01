@@ -70,6 +70,27 @@ struct ViewGeometry
   //! min > max: nothing.
   QVector3D boundsMin{1.f, 1.f, 1.f}, boundsMax{-1.f, -1.f, -1.f};
 
+  /**
+   * The triangles in a tree of boxes, for a click: a node is followed by its
+   * first child and names the second one, a leaf names a run of `order`. Empty
+   * for a small shape.
+   */
+  struct Box
+  {
+    float lo[3];
+    //! Of a leaf: where its run starts. Of a node: its second child.
+    uint32_t first;
+    float hi[3];
+    //! Triangles of a leaf; 0: a node.
+    uint32_t count;
+  };
+  static_assert(sizeof(Box) == 32);
+  std::vector<Box> boxes;
+  //! Triangle numbers, leaf by leaf.
+  std::vector<uint32_t> order;
+  //! Makes the tree, once the triangles are complete.
+  void buildBoxes();
+
   //! What the shaded view shares with this (the converted points of a
   //! cloud): held so that it is converted once.
   std::vector<std::shared_ptr<const void>> keep;
@@ -78,8 +99,9 @@ struct ViewGeometry
   bool empty() const noexcept { return indices.empty() && points.empty(); }
   std::size_t triangles() const noexcept { return indices.size() / 3; }
   //! Distance along a ray to the nearest triangle, or a negative number.
-  //! Brute force: for a click, not for every frame.
-  float intersect(QVector3D origin, QVector3D direction) const;
+  //! tested: counts the triangles that were looked at.
+  float intersect(
+      QVector3D origin, QVector3D direction, std::size_t* tested = nullptr) const;
   //! The nearest point (along the ray, of unit direction) that lies within
   //! `tangent` times its distance of the ray, or within `slack` of it, or
   //! inside its own disc: its distance to the ray, with `along` its distance
