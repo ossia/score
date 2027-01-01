@@ -934,6 +934,36 @@ TEST_CASE("Launchers and new ports give handles to who asks for them", "[js][cli
   });
 }
 
+TEST_CASE("The handle of an added port follows its name", "[js][clips][launcher]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Script js{doc};
+    auto& stack = doc->commandStack();
+    js.run("Score.handles = true;"
+           "var l = Score.createLauncher(root); Score.addLane(l, 'Drums');");
+    const auto start = stack.currentIndex();
+    js.run("var p = Score.addPort(l, false, 'audio', 'Before');");
+    const auto name = [&] { return js.run("p.alive ? p.name : ''").toString(); };
+    CHECK(name() == "Before");
+    js.run("Score.setName(p, 'After')");
+    CHECK(name() == "After");
+    CHECK(js.run("Score.handle(p.path).name").toString() == "After");
+
+    stack.undo();
+    CHECK(name() == "Before");
+    while(stack.currentIndex() > start)
+      stack.undo();
+    CHECK(name() == "");
+    while(stack.canRedo())
+      stack.redo();
+    CHECK(name() == "After");
+    js.run("Score.remove(p)");
+    CHECK(name() == "");
+  });
+}
+
 TEST_CASE("Scenes, lanes and pads are edited with the same words", "[js]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
