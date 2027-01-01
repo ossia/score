@@ -80,8 +80,10 @@ bool EmptyPlace::eventFilter(QObject* watched, QEvent* event)
 {
   if(watched == &m_view)
   {
+    // Once the view has put its own filter on a new viewport: this one goes first
     if(event->type() == QEvent::ChildAdded)
-      m_view.viewport()->installEventFilter(this);
+      QTimer::singleShot(
+          0, this, [this] { m_view.viewport()->installEventFilter(this); });
     return false;
   }
 
