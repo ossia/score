@@ -1423,6 +1423,53 @@ TEST_CASE(
   });
 }
 
+TEST_CASE("Scene Editor: its menu is for the node it was opened on", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/tri.obj";
+    write_file(file, triangle_obj);
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto* tree = editor->findChild<QTreeWidget*>();
+    REQUIRE(tree);
+    const auto cube = tree->findItems("Cube", Qt::MatchExactly | Qt::MatchRecursive);
+    REQUIRE(cube.size() == 1);
+
+    // A file is added while the menu is open, and its node selected.
+    bool picked = false;
+    QTimer look;
+    QObject::connect(&look, &QTimer::timeout, &look, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if(!menu)
+        return;
+      look.stop();
+      dropFiles(*view, {file});
+      CHECK(tree->currentItem()->text(0) == "tri");
+      for(auto* a : menu->actions())
+        if(a->text().section('\t', 0, 0) == "Delete")
+        {
+          a->trigger();
+          picked = true;
+        }
+      menu->close();
+    });
+    look.start(20);
+    tree->customContextMenuRequested(tree->visualItemRect(cube[0]).center());
+    look.stop();
+    REQUIRE(picked);
+    CHECK(nodeNamed(*doc, "Cube").isEmpty());
+    CHECK(!nodeNamed(*doc, "tri").isEmpty());
+  });
+}
+
 TEST_CASE("Scene Editor: saving ends the edit in progress", "[scene_editor][integration]")
 {
   run_in_gui_app([](const score::GUIApplicationContext& ctx) {

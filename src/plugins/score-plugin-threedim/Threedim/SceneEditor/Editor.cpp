@@ -848,6 +848,15 @@ QTreeWidgetItem* Editor::rowOf(int32_t id) const
 void Editor::showMenu(QPoint globalPos)
 {
   const auto* sel = m_model.scene().find(m_selected);
+  // The selection can change before an entry is picked: each is for the node
+  // the menu was opened on.
+  const auto with = [this, id = sel ? sel->id : -1](auto f) {
+    return [this, id, f] {
+      if(m_selected != id)
+        select(id);
+      f();
+    };
+  };
   QMenu menu{this};
   if(auto* add = m_addButton->menu())
   {
@@ -855,38 +864,38 @@ void Editor::showMenu(QPoint globalPos)
     sub->addActions(add->actions());
   }
   menu.addSeparator();
-  menu.addAction(sel ? tr("Frame\tF") : tr("Frame everything\tF"), this, [this] { m_view->frame(); });
+  menu.addAction(sel ? tr("Frame\tF") : tr("Frame everything\tF"), this, with([this] { m_view->frame(); }));
   if(sel)
   {
     menu.addSeparator();
-    menu.addAction(tr("Rename\tF2"), this, [this] { renameSelected(); });
-    menu.addAction(tr("Duplicate\tCtrl+D"), this, [this] { duplicateSelected(); });
-    menu.addAction(tr("Copy\tCtrl+C"), this, [this] { copySelected(); });
-    menu.addAction(tr("Cut\tCtrl+X"), this, [this] {
+    menu.addAction(tr("Rename\tF2"), this, with([this] { renameSelected(); }));
+    menu.addAction(tr("Duplicate\tCtrl+D"), this, with([this] { duplicateSelected(); }));
+    menu.addAction(tr("Copy\tCtrl+C"), this, with([this] { copySelected(); }));
+    menu.addAction(tr("Cut\tCtrl+X"), this, with([this] {
       copySelected();
       deleteSelected();
-    });
+    }));
   }
-  auto* paste = menu.addAction(tr("Paste\tCtrl+V"), this, [this] { pasteCopied(); });
+  auto* paste = menu.addAction(tr("Paste\tCtrl+V"), this, with([this] { pasteCopied(); }));
   paste->setEnabled(canPaste());
   if(sel)
   {
-    menu.addAction(tr("Put in a new group\tCtrl+G"), this, [this] { groupSelected(); });
-    menu.addAction(sel->visible ? tr("Hide\tH") : tr("Show\tH"), this, [this] {
+    menu.addAction(tr("Put in a new group\tCtrl+G"), this, with([this] { groupSelected(); }));
+    menu.addAction(sel->visible ? tr("Hide\tH") : tr("Show\tH"), this, with([this] {
       editSelected([](SceneData&, SceneNode& n) { n.visible = !n.visible; });
-    });
+    }));
     if(sel->kind == NodeKind::Camera)
     {
-      menu.addAction(tr("Look through this camera"), this, [this] {
+      menu.addAction(tr("Look through this camera"), this, with([this] {
         m_view->viewThrough(m_selected);
-      });
+      }));
       if(!sel->activeCamera)
-        menu.addAction(tr("Make it the active camera"), this, [this] {
+        menu.addAction(tr("Make it the active camera"), this, with([this] {
           editSelected([](SceneData& s, SceneNode& n) { s.setActiveCamera(n.id); });
-        });
+        }));
     }
     menu.addSeparator();
-    menu.addAction(tr("Delete\tDel"), this, [this] { deleteSelected(); });
+    menu.addAction(tr("Delete\tDel"), this, with([this] { deleteSelected(); }));
   }
   menu.exec(globalPos);
 }
