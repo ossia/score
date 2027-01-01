@@ -10,6 +10,10 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 
+#include <core/document/Document.hpp>
+
+#include <QDebug>
+
 namespace Clips::Launcher
 {
 namespace
@@ -25,6 +29,16 @@ void resume()
 {
   if(const auto t = transport())
     t->resumeDocument();
+}
+
+//! The transport acts on the document shown
+bool isShown(const Model& launcher)
+{
+  if(&launcher.context().document == score::GUIAppContext().documents.currentDocument())
+    return true;
+  qWarning() << "Clip launcher:" << launcher.metadata().getName()
+             << "is not in the document shown, the one that plays";
+  return false;
 }
 
 //! Not for a clip in toggle mode which this press turns off
@@ -68,8 +82,11 @@ void launch(const Model& launcher, const Request& r)
       resume();
     return;
   }
+  const bool asks = r.kind == Request::Press || r.kind == Request::Start;
+  if(asks && !isShown(launcher))
+    return;
   model.setPending(r);
-  if(r.kind == Request::Press || r.kind == Request::Start)
+  if(asks)
     startDocument(launcher);
 }
 
@@ -81,6 +98,8 @@ void launchScene(const Model& launcher, const Id<Process::Scene>& scene)
     return;
   if(!src.interval->sceneStatus().running)
   {
+    if(!isShown(launcher))
+      return;
     const_cast<Model&>(launcher).setPending(scene);
     startDocument(launcher);
     return;

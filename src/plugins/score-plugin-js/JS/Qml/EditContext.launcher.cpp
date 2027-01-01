@@ -498,6 +498,9 @@ bool EditJsContext::requestClip(
     Clips::Launcher::launch(*launcher, r);
     return true;
   }
+  if(kind == ClipRequest::Launch && !launcherOf(*clip).executing()
+     && !shownDocumentOf(*clip, function))
+    return true;
   r.clip = clip->id();
   r.kind = kind == ClipRequest::Launch    ? Request::Press
            : kind == ClipRequest::Release ? Request::Release

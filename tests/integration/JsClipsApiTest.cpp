@@ -487,6 +487,28 @@ TEST_CASE("Settings of clips that are written back change nothing", "[js][clips]
   });
 }
 
+TEST_CASE("A clip of a document that is not shown does not start another one", "[js][clips][launcher]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Script js{doc};
+    js.run("var l = Score.createLauncher(root); var c = Score.createClip(l, 0, 0, 1000);");
+    auto& l = *qobject_cast<Clips::Launcher::Model*>(js.process());
+    const auto id = l.clips.begin()->id();
+    auto other = score::test::new_document(ctx);
+    REQUIRE(other);
+    ctx.docManager.setCurrentDocument(ctx, other);
+
+    Clips::Launcher::launch(l, {.clip = id});
+    Clips::Launcher::launchScene(l, l.rows()[0].scene);
+    CHECK(js.throws("Score.launch(c)"));
+    CHECK(l.takePending().empty());
+    score::test::spin(100);
+    CHECK(!other->context().plugin<Execution::DocumentPlugin>().isPlaying());
+  });
+}
+
 TEST_CASE("Options that cannot be read are refused", "[js][clips][launcher]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
