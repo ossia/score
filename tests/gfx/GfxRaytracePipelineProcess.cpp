@@ -341,13 +341,15 @@ struct Cabled
   Process::ProcessModel* to{};
   Id<Process::Cable> cable{};
 
-  explicit Cabled(score::Document& d)
+  explicit Cabled(score::Document& d, QString (*edit)(QString) = nullptr)
       : doc{d}
   {
     from = score::test::add_process(doc, raytrace_pipeline_uuid, fixture("rt-minimal.rt"));
     to = score::test::add_process(doc, raytrace_pipeline_uuid, fixture("rt-shadow.rt"));
     if(!from || !to)
       return;
+    if(edit)
+      REQUIRE(to->setProperty("source", edit(source(*to))));
     auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(doc);
     cable = getStrongId(sm.cables);
     CommandDispatcher<>{doc.context().commandStack}.submit(new Dataflow::CreateCable{
@@ -472,6 +474,68 @@ TEST_CASE(
     stack.redo();
     CHECK(source(*c.to) == withBias(good));
     CHECK(names(c.to->inlets()) == after);
+    c.check();
+  });
+}
+
+namespace
+{
+const QString env_map = QStringLiteral("{ \"NAME\": \"envMap\", \"TYPE\": \"image\" }");
+const QString other_map
+    = QStringLiteral("{ \"NAME\": \"otherMap\", \"TYPE\": \"image\" }");
+
+QString withTwoMaps(QString text)
+{
+  const QString before = text;
+  text.replace(env_map, env_map + ", " + other_map);
+  REQUIRE(text != before);
+  return text;
+}
+
+QString withMapsExchanged(QString text)
+{
+  const QString before = text;
+  text.replace(env_map + ", " + other_map, other_map + ", " + env_map);
+  REQUIRE(text != before);
+  return text;
+}
+}
+
+TEST_CASE(
+    "undoing the repair of a shader that also exchanged two inputs keeps the cables on them",
+    "[gfx][raytrace][model][command]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    const Compiler none{{}};
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Cabled c{*doc, withTwoMaps};
+    if(!c.to)
+      SKIP("the Ray Tracing Pipeline process is not built");
+    c.check();
+
+    const QString good = source(*c.to);
+    const QString bad = broken(good);
+    REQUIRE(c.to->setProperty("source", bad));
+    c.check();
+
+    // The repaired source has as many ports, two of them in another order.
+    const QString repaired = withMapsExchanged(good);
+    Editor editor{*c.to, doc->context()};
+    editor.compile(repaired);
+    REQUIRE(source(*c.to) == repaired);
+    const auto after = names(c.to->inlets());
+    c.check();
+
+    // The source that does not load comes back, and the ports stay.
+    doc->commandStack().undo();
+    CHECK(source(*c.to) == bad);
+    CHECK(names(c.to->inlets()) == after);
+    c.check();
+    CHECK(port(c.to->inlets(), "otherMap")->cables().empty());
+
+    doc->commandStack().redo();
+    CHECK(source(*c.to) == repaired);
     c.check();
   });
 }

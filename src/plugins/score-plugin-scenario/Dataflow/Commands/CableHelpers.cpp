@@ -470,8 +470,15 @@ ossia::small_vector<Process::Cable*, 4> restorePortsOfProcess(
     const SerializedCables& cables, Process::ProcessModel& process,
     const score::DocumentContext& ctx)
 {
-  if(inlets.size() != process.inlets().size()
-     || outlets.size() != process.outlets().size())
+  // As many ports is not enough: the script that stays may have them in
+  // another order.
+  const auto same = [](const std::vector<SavedPort>& saved, const auto& ports) {
+    return std::ranges::equal(
+        saved, ports, [](const SavedPort& s, const Process::Port* p) {
+      return s.type == p->type() && (p->stableIdentity || s.name == p->name());
+    });
+  };
+  if(!same(inlets, process.inlets()) || !same(outlets, process.outlets()))
     return reloadPortsInNewProcess(
         inlets, outlets, cables, process, Process::PortLoadDataFlags{}, ctx, {}, {});
 
