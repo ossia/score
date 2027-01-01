@@ -99,6 +99,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Box.hpp>
 #include <score_test/Document.hpp>
@@ -936,9 +937,12 @@ TEST_CASE("Effect sequencer editor: effects are dropped in the chain of a lane",
     const W initial{&first, nodal.portsNode(false)};
     CHECK(way() == initial);
 
-    const auto isAlone = [&](const Process::ProcessModel& p) {
+    // What gives a sound by itself is always heard
+    const auto isBeside = [&](const Process::ProcessModel& p) {
       const auto ports = lanePorts(p);
-      return ports.in[audio]->cables().empty() && ports.out[audio]->cables().empty();
+      return ports.in[audio]->cables().empty() && ports.out[audio]->cables().size() == 1
+             && &ports.out[audio]->cables()[0].find(dc).sink().find(dc)
+                    == nodal.portsNode(false)->inlets()[0];
     };
     const auto uncable = [&](const Process::Port& port) {
       CommandDispatcher<>{dc.commandStack}.submit(new Dataflow::RemoveCable{
@@ -954,7 +958,7 @@ TEST_CASE("Effect sequencer editor: effects are dropped in the chain of a lane",
       {
         auto& p = drop(at);
         CHECK(way() == initial);
-        CHECK(isAlone(p));
+        CHECK(isBeside(p));
         for(auto o : p.outlets())
           CHECK_FALSE(o->propagate());
         stack.undo();
@@ -979,8 +983,8 @@ TEST_CASE("Effect sequencer editor: effects are dropped in the chain of a lane",
       uncable(*in);
       auto& p = drop({100., 300.});
       CHECK(lanePorts(p).in[audio]->cables().size() == 1);
-      CHECK(lanePorts(p).out[audio]->cables().empty());
-      CHECK(out->cables().size() == 1);
+      CHECK(lanePorts(p).out[audio]->cables().size() == 1);
+      CHECK(out->cables().size() == 2);
     }
     SECTION("On a way with nothing on it")
     {
@@ -989,7 +993,7 @@ TEST_CASE("Effect sequencer editor: effects are dropped in the chain of a lane",
       CHECK(way() == W{nodal.portsNode(false)});
       auto& p = drop({100., 100.});
       CHECK(way() == W{&p, nodal.portsNode(false)});
-      CHECK(isAlone(drop({100., 300.})));
+      CHECK(isBeside(drop({100., 300.})));
       CHECK(way() == W{&p, nodal.portsNode(false)});
     }
     SECTION("Where the way splits, it is left alone")
@@ -999,9 +1003,7 @@ TEST_CASE("Effect sequencer editor: effects are dropped in the chain of a lane",
           model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
           *nodal.portsNode(true)->outlets()[0], *nodal.portsNode(false)->inlets()[0]});
       auto& p = drop({100., 300.});
-      const auto ports = lanePorts(p);
-      CHECK(ports.in[audio]->cables().empty());
-      CHECK(ports.out[audio]->cables().empty());
+      CHECK(isBeside(p));
       CHECK(p.position() == QPointF{100., 300.});
     }
     SECTION("What it moves without a chain goes back with it")
@@ -3440,8 +3442,9 @@ TEST_CASE("Effect sequencer editor: in a node the keys are for its steps", "[eff
         {}));
     CommandDispatcher<>{dc.commandStack}.submit(new Scenario::Command::AddChildProcess{
         nodal, Metadata<ConcreteKey_k, Model>::get(), {}, QPointF{10., 10.}});
-    REQUIRE(nodal.nodes.size() == 1);
-    auto& m = safe_cast<Model&>(*nodal.nodes.begin());
+    REQUIRE(score::test::added_in(nodal.nodes) == 1);
+    auto& m = const_cast<Model&>(
+        safe_cast<const Model&>(score::test::first_in(nodal.nodes)));
     addLane(m, -1, laneGraphKey(), {}, dc);
     setPattern(m, dc, pattern(m, {"11--"}));
 
@@ -3473,7 +3476,7 @@ TEST_CASE("Effect sequencer editor: in a node the keys are for its steps", "[eff
     REQUIRE(view->editor() == p->editedLayer());
     CHECK(view->editor()->remove());
     spin();
-    REQUIRE(nodal.nodes.size() == 1);
+    REQUIRE(score::test::added_in(nodal.nodes) == 1);
     CHECK(steps() == std::vector{Off, On, Off, Off});
 
     send(QEvent::GraphicsSceneMousePress, 2);
@@ -4836,8 +4839,8 @@ TEST_CASE("An effect sequencer added in a Nodal has room for its lanes", "[integ
     };
     add(Metadata<ConcreteKey_k, EffectSequencer::Model>::get());
     auto& nodes = graph->asHost()->childProcesses();
-    REQUIRE(nodes.size() == 1);
-    CHECK(nodes.begin()->size() == QSizeF{500., 190.});
+    REQUIRE(score::test::added_in(nodes) == 1);
+    CHECK(score::test::first_in(nodes).size() == QSizeF{500., 190.});
   });
 }
 

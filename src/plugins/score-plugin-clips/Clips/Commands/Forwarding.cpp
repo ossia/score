@@ -5,6 +5,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/UserPorts.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMetadata.hpp>
 
@@ -18,6 +19,7 @@
 #include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Track/TrackModel.hpp>
+#include <Dataflow/Outputs.hpp>
 #include <Dataflow/UserPorts.hpp>
 #include <EffectSequencer/LaneSeam.hpp>
 #include <Nodal/Ports.hpp>
@@ -179,8 +181,8 @@ void cableOutputs(
   }
 }
 
-//! What other processes of the clip give already. Its sounds are mixed as in any
-//! interval, but when one of them is cabled to its output.
+//! What other processes of the clip give already, of what does not propagate by
+//! itself
 ossia::small_vector<Process::PortType, 4> takenOutputs(
     const ClipModel& clip, std::span<const Process::ProcessModel* const> added)
 {
@@ -191,8 +193,6 @@ ossia::small_vector<Process::PortType, 4> takenOutputs(
     return false;
   };
   ossia::small_vector<Process::PortType, 4> res;
-  if(isCabledOut(clip, Process::PortType::Audio))
-    res.push_back(Process::PortType::Audio);
   for(const auto type :
       {Process::PortType::Midi, Process::PortType::Texture, Process::PortType::Geometry})
     if(ossia::any_of(
@@ -200,6 +200,20 @@ ossia::small_vector<Process::PortType, 4> takenOutputs(
            [&](const Process::Outlet* o) { return !isAdded(o); }))
       res.push_back(type);
   return res;
+}
+
+//! Once the clip has its outputs
+void cableForwarded(
+    Scenario::Command::Macro& macro,
+    std::span<const Process::ProcessModel* const> processes)
+{
+  for(const auto proc : processes)
+  {
+    const auto outlets = proc->outlets();
+    for(const Process::Outlet* outlet : outlets)
+      if(Process::isPropagated(*outlet))
+        Dataflow::cableToOutputs(macro, *outlet);
+  }
 }
 
 void addOutlets(Scenario::Command::Macro& macro, const Scenario::IntervalModel& content)
@@ -264,6 +278,7 @@ void forwardOutlets(
     for(const Process::Outlet* outlet : proc->outlets())
       forward(macro, *outlet);
   addOutlets(macro, content);
+  cableForwarded(macro, processes);
   cableInputs(macro, content, processes, true);
   cableOutputs(macro, content, processes);
   moveOutputs(macro, content, processes);
@@ -279,13 +294,10 @@ void ForwardAdded::added(
   const auto taken = takenOutputs(*clip, processes);
   for(const auto proc : processes)
     for(const Process::Outlet* outlet : proc->outlets())
-    {
       if(!ossia::contains(taken, outlet->type()))
         forward(macro, *outlet);
-      else if(outlet->propagate() && outlet->cables().empty())
-        macro.submit(new Process::SetPropagate{*outlet, false});
-    }
   addOutlets(macro, interval);
+  cableForwarded(macro, processes);
 
   // What is there already may be what it is for.
   std::vector<const Process::ProcessModel*> alone;

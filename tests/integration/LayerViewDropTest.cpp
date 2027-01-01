@@ -309,7 +309,9 @@ TEST_CASE(
     const UuidKey<Process::ProcessModel> nodal{"f5678806-c431-45c5-ae3a-fae5183380fb"};
     const auto automation = Metadata<ConcreteKey_k, Automation::ProcessModel>::get();
     const auto nodes = [](Process::ProcessModel& p) {
-      return p.findChildren<Process::ProcessModel*>(Qt::FindDirectChildrenOnly);
+      auto res = p.findChildren<Process::ProcessModel*>(Qt::FindDirectChildrenOnly);
+      res.removeIf([](const auto* child) { return child->madeByParent(); });
+      return res;
     };
     const auto dropped = [](const QByteArray& preset) {
       auto mime = std::make_unique<QMimeData>();

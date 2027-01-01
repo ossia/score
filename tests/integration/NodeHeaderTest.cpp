@@ -30,6 +30,7 @@
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -148,7 +149,7 @@ TEST_CASE(
     pres.setNodalMode(true);
     score::test::settle();
     auto& children = nodal->asHost()->childProcesses();
-    const auto own = children.size();
+    const auto own = score::test::added_in(children);
     const auto processes = root.processes.size();
     auto& stack = doc->commandStack();
     const auto steps = stack.size();
@@ -177,11 +178,11 @@ TEST_CASE(
 
     drop();
     CHECK(root.processes.size() == processes);
-    CHECK(children.size() == own + 1);
+    CHECK(score::test::added_in(children) == own + 1);
     CHECK(stack.size() == steps + 1);
     stack.undo();
     score::test::settle();
-    CHECK(children.size() == own);
+    CHECK(score::test::added_in(children) == own);
 
     if(!score::test::popups_open_on_synthesized_input())
       return;
@@ -198,15 +199,15 @@ TEST_CASE(
           == QStringList{"Add it inside", "Replace the content of this one"});
     };
     withCtrl({});
-    CHECK(children.size() == own);
+    CHECK(score::test::added_in(children) == own);
     withCtrl("Add it inside");
-    CHECK(children.size() == own + 1);
+    CHECK(score::test::added_in(children) == own + 1);
     withCtrl("Replace the content of this one");
-    CHECK(children.size() == own);
+    CHECK(score::test::added_in(children) == own);
     CHECK(root.processes.size() == processes);
     stack.undo();
     score::test::settle();
-    CHECK(children.size() == own + 1);
+    CHECK(score::test::added_in(children) == own + 1);
   });
 }
 

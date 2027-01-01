@@ -513,9 +513,18 @@ TEST_CASE("What is added to a clip is cabled where nothing is", "[clips][inputs]
     }
     // One that sends images or notes besides what does is not sent
     const auto midi = add({">midi", ">midi#1"});
-    CHECK(midi[0]->outlets()[0]->propagate());
-    CHECK(midi[1]->outlets()[0]->propagate());
-    CHECK_FALSE(add({">midi#2"}).front()->outlets()[0]->propagate());
+    for(const auto p : midi)
+    {
+      CHECK(cabled(p->outlets()) == V{true});
+      CHECK_FALSE(p->outlets()[0]->propagate());
+    }
+    const auto third = add({">midi#2"}).front();
+    CHECK(cabled(third->outlets()) == V{false});
+    CHECK_FALSE(third->outlets()[0]->propagate());
+    // A sound always is
+    const auto sounds = add({">audio"});
+    CHECK(cabled(sounds.front()->outlets()) == V{true});
+    CHECK(cabled(add({">audio#1"}).front()->outlets()) == V{true});
   });
 }
 
@@ -634,11 +643,13 @@ TEST_CASE("A clip has the outputs of its track", "[clips][outputs][execution][li
     SECTION("which are heard once, with the fades")
     {
       cable(f, sound, *out());
-      CHECK(sound.propagate());
+      CHECK(!sound.propagate());
       CHECK(!Process::isPropagated(sound));
       CHECK(leaves(c.content(), PortType::Audio));
       CHECK(play() == before);
-      submit(f, new Process::SetPropagate{sound, false});
+      // As the previews saved it
+      submit(f, new Process::SetPropagate{sound, true});
+      CHECK(!Process::isPropagated(sound));
       CHECK(leaves(c.content(), PortType::Audio));
       CHECK(play() == before);
       f.doc->commandStack().undo();
@@ -658,7 +669,7 @@ TEST_CASE("A clip has the outputs of its track", "[clips][outputs][execution][li
       p.play(1);
       cable(f, sound, *out());
       next(1);
-      submit(f, new Process::SetPropagate{sound, false});
+      submit(f, new Process::SetPropagate{sound, true});
       next(3);
       f.doc->commandStack().undo();
       f.doc->commandStack().undo();
@@ -671,6 +682,8 @@ TEST_CASE("A clip has the outputs of its track", "[clips][outputs][execution][li
       submit(f, t.userPorts()->makeRemove(*t.outlets()[0]));
       CHECK(!outputs(c));
       CHECK(sound.cables().empty());
+      // Without outputs it goes up by itself
+      CHECK(Process::isPropagated(sound));
       CHECK(play() == before);
       f.doc->commandStack().undo();
       CHECK(f.json() == with);

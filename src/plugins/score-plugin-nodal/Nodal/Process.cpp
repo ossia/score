@@ -9,6 +9,10 @@
 
 #include <Process/Dataflow/UserPorts.hpp>
 
+#include <Dataflow/Commands/UserPorts.hpp>
+
+#include <EffectSequencer/LaneChain.hpp>
+#include <EffectSequencer/LaneSeam.hpp>
 #include <EffectSequencer/Model.hpp>
 #include <NoteRack/PadEvents.hpp>
 
@@ -43,7 +47,7 @@ Model::~Model() { }
 
 const Process::Port* Model::innerPort(const Process::Port& port) const noexcept
 {
-  if(!m_userPorts.contains(port))
+  if(!m_userPorts.contains(port) && &port != inlet.get() && &port != outlet.get())
     return nullptr;
   const auto block = portsNode(qobject_cast<const Process::Inlet*>(&port));
   return block ? block->find(port.id()) : nullptr;
@@ -157,6 +161,84 @@ Model::Ports::counterpart(const Process::Port& port) const noexcept
   return block(qobject_cast<const Process::Inlet*>(&port)).find(port);
 }
 
+const Process::Inlet* Model::Ports::output(
+    const QObject&, Process::PortType type) const noexcept
+{
+  auto& self = nodal();
+  const Process::Port* outer = self.outlet.get();
+  if(type != Process::PortType::Audio || !self.usesOwnPorts())
+    outer = EffectSequencer::lanePorts(self).out[NoteRack::outputIndex(type)];
+  return outer ? qobject_cast<const Process::Inlet*>(block(false).find(*outer)) : nullptr;
+}
+
+score::Command*
+Model::Ports::makeOutput(const QObject& inside, Process::PortType type) const
+{
+  if(const auto sequencer = EffectSequencer::sequencerOf(nodal()))
+    return EffectSequencer::nextLanePort(*sequencer, type);
+  return output(inside, type) ? nullptr : makeOutletFor(inside, type, {});
+}
+
+void Model::Ports::setOwnPortInside(bool input, bool there)
+{
+  auto& self = nodal();
+  const Process::Port& port = input ? static_cast<const Process::Port&>(*self.inlet)
+                                    : static_cast<const Process::Port&>(*self.outlet);
+  auto ports = block(input);
+  if(!there)
+    ports.remove(port);
+  else if(!ports.find(port))
+    ports.insert(port, port.name(), 0, self.duration());
+}
+
+score::Command* Model::Ports::makeOwnPortInside(bool input) const
+{
+  const auto& self = nodal();
+  const Process::Port& port = input ? static_cast<const Process::Port&>(*self.inlet)
+                                    : static_cast<const Process::Port&>(*self.outlet);
+  if(!self.usesOwnPorts() || block(input).find(port))
+    return nullptr;
+  return new Dataflow::AddOwnPortInside{self, input};
+}
+
+std::vector<Process::UserPorts::NewPort>
+Model::Ports::newInletsFor(const QObject& inside) const
+{
+  auto res = UserPortList::newInletsFor(inside);
+  if(const auto own = std::unique_ptr<score::Command>{
+         makeOwnPortInside(true)})
+    res.insert(res.begin(), {nodal().inlet->name(), [this] { return makeOwnPortInside(true); }});
+  return res;
+}
+
+std::vector<Process::UserPorts::NewPort>
+Model::Ports::newOutletsFor(const QObject& inside) const
+{
+  auto res = UserPortList::newOutletsFor(inside);
+  if(const auto own = std::unique_ptr<score::Command>{
+         makeOwnPortInside(false)})
+    res.insert(res.begin(), {nodal().outlet->name(), [this] { return makeOwnPortInside(false); }});
+  return res;
+}
+
+score::Command* Model::Ports::makeInletFor(
+    const QObject&, Process::PortType type, QString name) const
+{
+  if(type == Process::PortType::Audio)
+    if(const auto own = makeOwnPortInside(true))
+      return own;
+  return makeAdd(true, type, std::move(name));
+}
+
+score::Command* Model::Ports::makeOutletFor(
+    const QObject&, Process::PortType type, QString name) const
+{
+  if(type == Process::PortType::Audio)
+    if(const auto own = makeOwnPortInside(false))
+      return own;
+  return makeAdd(false, type, std::move(name));
+}
+
 std::vector<const Process::Outlet*>
 Model::Ports::leavingBy(const Process::Outlet& outlet) const
 {
@@ -200,8 +282,14 @@ void Model::Ports::inserted(Process::Port& port)
   if(self.m_loadingPreset || counterpart(port))
     return;
 
-  block(qobject_cast<Process::Inlet*>(&port))
-      .insert(port, port.name(), position(port), self.duration());
+  const bool input = qobject_cast<Process::Inlet*>(&port);
+  const Process::Port& own = input ? static_cast<const Process::Port&>(*self.inlet)
+                                   : static_cast<const Process::Port&>(*self.outlet);
+  // After the one that the process has by itself
+  auto ports = block(input);
+  ports.insert(
+      port, port.name(), position(port) + int(ports.find(own) != nullptr),
+      self.duration());
 }
 
 void Model::Ports::removed(Process::Port& port)

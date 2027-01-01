@@ -110,6 +110,13 @@ std::vector<Process::Port*> Model::Ports::counterparts(const Process::Port& port
   return res;
 }
 
+const Process::Inlet*
+Model::Ports::output(const QObject& inside, Process::PortType type) const noexcept
+{
+  const auto clip = clipAround(inside);
+  return clip ? Clips::output(*clip, type) : nullptr;
+}
+
 std::vector<Process::UserPorts::NewPort>
 Model::Ports::newInletsFor(const QObject& inside) const
 {

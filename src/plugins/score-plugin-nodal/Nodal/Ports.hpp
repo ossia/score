@@ -150,6 +150,9 @@ public:
   void
   setThrough(const PortsModel* inputs, Execution::Transaction& commands);
 
+  //! Of the block: what comes there comes out of \p inner. Null without it.
+  ossia::inlet_ptr inputOf(const Process::Port& inner) const noexcept;
+
 private:
   struct Pair
   {

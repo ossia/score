@@ -39,6 +39,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Played.hpp>
@@ -208,16 +209,15 @@ TEST_CASE("The notes of a clip leave its track", "[clips][forward][exec]")
       CHECK(here->notes[1] == note{r, false, 60});
       CHECK(base->notes.empty());
     }
-    SECTION("once, when they are cabled to its outputs too")
+    SECTION("once, when they are propagated too")
     {
       auto& midi = *ossia::find_if(
           c.content().processes, [](const auto& p) { return !p.madeByParent(); });
       const auto in = output(c.clip(), Process::PortType::Midi);
       REQUIRE(in);
-      auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(f.doc);
-      f.submit<Dataflow::CreateCable>(
-          model, getStrongId(model.cables), Process::CableType::ImmediateGlutton,
-          *midi.outlets()[0], *in);
+      CHECK(in->cables().size() == 1);
+      CHECK_FALSE(midi.outlets()[0]->propagate());
+      f.submit<Process::SetPropagate>(*midi.outlets()[0], true);
       Played play{f.doc};
       auto base = play.probe(play.base_node(), play.base_out(ossia::midi_port::which));
       const int r = play.rate();
@@ -312,7 +312,7 @@ TEST_CASE("A track gets the outlets for what its clips forward", "[clips][forwar
       for(auto& p : c.content().processes)
         for(auto o : p.outlets())
           if(o->type() == PortType::Midi)
-            f.submit<Process::SetPropagate>(*o, false);
+            Process::setPropagates(*o, false, f.ctx);
       EditBuilder edit{f.ctx};
       edit.copy(c, other, {.start = ms(0), .settings = {.length = ms(500)}});
       f.submit<Command::PasteClips>(edit.finish());

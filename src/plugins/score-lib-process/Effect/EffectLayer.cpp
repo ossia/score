@@ -7,6 +7,7 @@
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/PresetTree.hpp>
@@ -978,6 +979,51 @@ score::QGraphicsDraggablePixmap* makePresetButton(
   return ui_btn;
 }
 
+//! What is cabled to the outputs of what the process is in propagates in the copy,
+//! which is not in there.
+static void writeCopy(JSONReader& r, const Process::ProcessModel& proc)
+{
+  const auto leaves = [&](const Process::Outlet* o) { return isCabledToOutputs(*o); };
+  if(ossia::none_of(proc.outlets(), leaves))
+  {
+    r.readFrom(proc);
+    return;
+  }
+
+  JSONReader whole;
+  whole.readFrom(proc);
+  auto json = readJson(whole.toByteArray());
+  auto& alloc = json.GetAllocator();
+  const auto mark = [&](rapidjson::Value& port) {
+    if(!port.IsObject())
+      return;
+    const auto key = port.FindMember("uuid");
+    const auto id = port.FindMember("id");
+    if(id == port.MemberEnd() || !id->value.IsInt())
+      return;
+    for(const Process::Outlet* o : proc.outlets())
+    {
+      if(!leaves(o) || o->id().val() != id->value.GetInt())
+        continue;
+      // Only an audio outlet can be saved without its kind
+      if(key != port.MemberEnd()
+             ? JsonValue{key->value}.to<UuidKey<Process::Port>>() != o->concreteKey()
+             : !port.HasMember("Propagate"))
+        continue;
+      port.RemoveMember("Propagate");
+      port.AddMember("Propagate", true, alloc);
+    }
+  };
+  for(auto& member : json.GetObject())
+  {
+    mark(member.value);
+    if(member.value.IsArray())
+      for(auto& element : member.value.GetArray())
+        mark(element);
+  }
+  json.Accept(r.stream);
+}
+
 void copyProcess(JSONReader& r, const Process::ProcessModel& proc)
 {
   const auto& ctx = score::IDocument::documentContext(proc);
@@ -989,7 +1035,8 @@ void copyProcess(JSONReader& r, const Process::ProcessModel& proc)
   r.obj["Document"] = ctx.document.id();
   // Document identifiers repeat across open documents
   r.obj["OriginDocument"] = score::IDocument::copyOrigin(ctx.document);
-  r.obj["Process"] = proc;
+  r.stream.Key("Process");
+  writeCopy(r, proc);
   r.obj["Cables"] = Process::cablesToCopy(vp, vpath, ctx);
 }
 
@@ -997,7 +1044,11 @@ void copyProcesses(
     JSONReader& r, const std::vector<const Process::ProcessModel*>& processes,
     const score::DocumentContext& ctx)
 {
-  r.obj["Processes"] = processes;
+  r.stream.Key("Processes");
+  r.stream.StartArray();
+  for(const auto proc : processes)
+    writeCopy(r, *proc);
+  r.stream.EndArray();
   r.obj["Cables"] = Process::cablesToCopy(processes, ctx);
   r.stream.Key("ProcessPaths");
   r.stream.StartArray();

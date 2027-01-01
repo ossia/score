@@ -14,9 +14,11 @@ class QObject;
 namespace score
 {
 class Command;
+struct DocumentContext;
 }
 namespace Process
 {
+class Outlet;
 class Port;
 
 /**
@@ -50,6 +52,13 @@ public:
   //! What a menu offers to add: the types of ports, or more when a port of a type
   //! can be for several things.
   virtual std::vector<NewPort> newPorts(bool input) const;
+
+  //! Whether what is in the process leaves it by cables to a node of its outputs.
+  virtual bool hasOutputs() const noexcept { return false; }
+  //! Propagate for an outlet of a process that is directly in this one. False when it
+  //! has no node of its outputs to cable it to.
+  virtual bool setPropagates(
+      const Outlet& inside, bool propagates, const score::DocumentContext& ctx) const;
 
   //! For the user, why a port it contains cannot be removed; empty when it can.
   virtual QString whyKept(const Port& port) const;

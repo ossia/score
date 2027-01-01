@@ -132,6 +132,9 @@ private:
     using ForwardedOutlets::ForwardedOutlets;
     bool canAdd(bool input, Process::PortType type) const noexcept override;
     bool inletsHaveOwnNode() const noexcept override { return true; }
+    bool hasOutputs() const noexcept override { return true; }
+    const Process::Inlet*
+    output(const QObject& inside, Process::PortType type) const noexcept override;
     bool outletsForward() const noexcept override { return true; }
     std::vector<Process::Port*> counterparts(const Process::Port& port) const override;
     std::vector<NewPort> newInletsFor(const QObject& inside) const override;

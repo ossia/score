@@ -5,6 +5,7 @@
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/Outputs.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
@@ -141,7 +142,16 @@ void onCreateCable(
     }
   }
 
-  disp.submit<Dataflow::CreateCable>(plug, getStrongId(plug.cables), cd, *source, *sink);
+  if(!replacesOutput(*source, *sink))
+  {
+    disp.submit<Dataflow::CreateCable>(
+        plug, getStrongId(plug.cables), cd, *source, *sink);
+    return;
+  }
+  Scenario::Command::Macro m{new ReplaceCable, ctx};
+  removeFromOutputs(m, *source);
+  m.createCable(plug, *source, *sink, cd);
+  m.commit();
 }
 
 //! Appends the "unplug this end, plug it in newPort" pair into `m`; false when
@@ -246,7 +256,11 @@ CreateCable::CreateCable(
 {
   SCORE_ASSERT(m_dat.source != m_dat.sink);
 
-  if(source.type() == Process::PortType::Audio)
+  if(isOfOutputs(sink))
+  {
+    m_previousPropagate = static_cast<const Process::Outlet&>(source).propagate();
+  }
+  else if(source.type() == Process::PortType::Audio)
   {
     if(auto sinkProcess = Process::parentProcess(&sink))
     {
@@ -283,7 +297,7 @@ void CreateCable::undo(const score::DocumentContext& ctx) const
 
   if(source && m_previousPropagate)
   {
-    static_cast<Process::AudioOutlet&>(*source).setPropagate(*m_previousPropagate);
+    static_cast<Process::Outlet&>(*source).setPropagate(*m_previousPropagate);
   }
 }
 
@@ -311,7 +325,7 @@ void CreateCable::redo(const score::DocumentContext& ctx) const
 
   if(m_previousPropagate && *m_previousPropagate)
   {
-    static_cast<Process::AudioOutlet&>(*source).setPropagate(false);
+    static_cast<Process::Outlet&>(*source).setPropagate(false);
   }
 }
 

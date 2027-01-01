@@ -143,7 +143,8 @@ struct ClipGraphs::Graph
       if(!host || host->mixesGraphs())
         break;
       watch->watch(host->childProcesses());
-      if(host->childProcesses().empty())
+      if(ossia::all_of(
+             host->childProcesses(), [](const auto& p) { return p.madeByParent(); }))
         break;
       parent = &proc;
       processes = &host->childProcesses();
@@ -160,8 +161,7 @@ struct ClipGraphs::Graph
     for(const auto& proc : *processes)
       watch->watch(proc);
     auto nodes = Scenario::nodesOf(*parent);
-    if(parent == &clip.content())
-      std::erase_if(nodes, [](const auto* p) { return p->madeByParent(); });
+    std::erase_if(nodes, [](const auto* p) { return p->madeByParent(); });
     const auto links = Scenario::linksBetween(nodes, *parent, ctx);
     for(const auto& link : links)
       con(link.cable, &Process::Cable::enabledChanged, watch.get(), watch->changed);

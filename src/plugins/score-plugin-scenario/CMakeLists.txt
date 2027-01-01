@@ -413,6 +413,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CreateModulation.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/UserPorts.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Outputs.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/UserPorts.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/LoadCables.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.hpp"
@@ -771,6 +772,7 @@ set(SRCS ${SRCS}
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/UserPorts.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Outputs.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/UserPorts.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostedNodes.cpp"

@@ -2164,7 +2164,11 @@ TEST_CASE("What is in a clip leaves it with nothing else to set", "[clips][gui][
     }, [&] {
       REQUIRE(score::test::played_by(c.content()).size() == 1);
       for(const Process::Outlet* outlet : score::test::played_by(c.content()).front()->outlets())
-        CHECK(outlet->propagate());
+      {
+        // By a cable to its outputs
+        CHECK(Process::isMarkedPropagated(*outlet));
+        CHECK_FALSE(outlet->propagate());
+      }
     });
   });
 }
@@ -2879,15 +2883,15 @@ TEST_CASE("What is put in the content of a clip leaves it", "[clips][gui][forwar
     };
     f.step("added", [&] { add(c.content()); }, [&] {
       REQUIRE(score::test::played_by(c.content()).size() == 1);
-      CHECK(score::test::played_by(c.content()).front()->outlets()[0]->propagate());
+      CHECK(Process::isCabledToOutputs(
+          *score::test::played_by(c.content()).front()->outlets()[0]));
       CHECK(notes(f.track) == 1);
     });
     add(c.content());
     auto& outlet = *score::test::played_by(c.content()).front()->outlets()[0];
-    CommandDispatcher<>{f.ctx.commandStack}.submit(
-        new Process::SetPropagate{outlet, false});
+    Process::setPropagates(outlet, false, f.ctx);
     f.step("only the new one", [&] { add(c.content()); }, [&] {
-      CHECK(!outlet.propagate());
+      CHECK(!Process::isMarkedPropagated(outlet));
       CHECK(score::test::played_by(c.content()).size() == 2);
     });
     auto& base = score::test::base_interval(f.doc);
@@ -7200,15 +7204,16 @@ TEST_CASE("What can have inputs and outputs has a place to add the first one", "
     const Scenario::IntervalModel& interval
         = inClip ? f.clip(200, 1000).content() : pres.displayedInterval();
     Process::ProcessModel* graph{};
+    // As from an older score: a new graph has them
     {
-      Scenario::Command::Macro m{
-          new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
-      graph = m.createProcessInNewSlot(
+      auto cmd = new Scenario::Command::AddOnlyProcessToInterval{
           interval,
           inClip ? Metadata<ConcreteKey_k, Automation::ProcessModel>::get()
                  : Metadata<ConcreteKey_k, Nodal::Model>::get(),
-          {});
-      m.commit();
+          {}, {}};
+      const auto id = cmd->processId();
+      CommandDispatcher<>{f.ctx.commandStack}.submit(cmd);
+      graph = const_cast<Process::ProcessModel*>(&interval.processes.at(id));
     }
     REQUIRE(graph);
     if(inClip)
@@ -7359,14 +7364,9 @@ TEST_CASE("The places of the ports of an empty graph make room for its first nod
     auto& pres
         = *score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(
             f.doc);
-    Nodal::Model* graph{};
-    {
-      Scenario::Command::Macro m{
-          new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
-      graph = dynamic_cast<Nodal::Model*>(m.createProcessInNewSlot(
-          pres.displayedInterval(), Metadata<ConcreteKey_k, Nodal::Model>::get(), {}));
-      m.commit();
-    }
+    // As from an older score: a new graph has the nodes of its ports
+    const auto graph = qobject_cast<Nodal::Model*>(score::test::add_process(
+        f.doc, QStringLiteral("f5678806-c431-45c5-ae3a-fae5183380fb"), {}));
     REQUIRE(graph);
     pres.setDisplayedProcess(graph);
     score::test::spin(300);
@@ -7385,12 +7385,12 @@ TEST_CASE("The places of the ports of an empty graph make room for its first nod
     REQUIRE(empty.size() == 2);
 
     // Over the outputs
-    Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, f.ctx};
-    const auto child = m.createChildProcess(
+    const auto add = new Scenario::Command::AddChildProcess{
         *graph, Metadata<ConcreteKey_k, EffectSequencer::Model>::get(), {},
-        QPointF{250., 10.});
-    REQUIRE(child);
-    m.commit();
+        QPointF{250., 10.}};
+    const auto id = add->processId();
+    CommandDispatcher<>{f.ctx.commandStack}.submit(add);
+    const auto child = &graph->nodes.at(id);
     score::test::spin(300);
     const auto clear = [&] {
       const auto now = places();

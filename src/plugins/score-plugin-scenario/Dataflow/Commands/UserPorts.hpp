@@ -63,7 +63,30 @@ private:
   QByteArray m_port;
   SerializedCables m_cables;
   QByteArray m_counterpart;
+  //! What was cabled to this output of clips: it propagates when they have none.
+  std::vector<Path<Process::Outlet>> m_propagated;
   int32_t m_position{};
+  bool m_input{};
+};
+
+//! Shows, in the node of the inputs or of the outputs, the port for the audio that the
+//! process has by itself: UserPortList::setOwnPortInside.
+class SCORE_PLUGIN_SCENARIO_EXPORT AddOwnPortInside final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      Scenario::Command::CommandFactoryName(), AddOwnPortInside, "Add a port")
+public:
+  AddOwnPortInside(const Process::ProcessModel& proc, bool input);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
   bool m_input{};
 };
 }

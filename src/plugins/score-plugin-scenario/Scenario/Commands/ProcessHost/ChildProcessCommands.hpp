@@ -87,6 +87,7 @@ public:
   {
     return m_ids;
   }
+  const Path<Process::ProcessModel>& host() const noexcept { return m_path; }
   //! In the copy, and as pasted; not known by a command that was reloaded
   const std::vector<std::pair<int32_t, int32_t>>& copiedIds() const noexcept
   {
@@ -180,6 +181,9 @@ public:
   void redo(const score::DocumentContext& ctx) const override;
 
   const Id<Process::ProcessModel>& newProcessId() const noexcept { return m_newId; }
+  const ObjectPath& target() const noexcept { return m_tgt; }
+  //! Until it has moved
+  Process::ProcessModel* process(const score::DocumentContext& ctx) const;
 
   //! Whether @p proc can go into @p target: from and to an interval or a
   //! host, not into itself or what it holds.

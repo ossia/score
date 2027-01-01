@@ -179,6 +179,12 @@ void PortsExecutor::setPropagationTarget(const std::shared_ptr<ossia::graph_node
   commands.run_all();
 }
 
+//! For a port of a graph that the user did not add: newId() never gives this one.
+static bool isOwnAudio(const Process::Port& inner) noexcept
+{
+  return inner.type() == Process::PortType::Audio && inner.id().val() == 0;
+}
+
 auto PortsExecutor::makePairs(const std::vector<Pair>& from) const -> std::vector<Pair>
 {
   std::vector<Pair> pairs;
@@ -364,10 +370,12 @@ void PortsExecutor::unregisterOuter(const Pair& p, Execution::Transaction& comma
 void PortsExecutor::propagate(const Pair& p, Execution::Transaction& commands)
 {
   const auto outlet = qobject_cast<Process::Outlet*>(p.outer);
-  // What comes to the outputs of a clip leaves it as what it propagates
+  // What comes to the outputs of a clip, or to the audio that a graph has by itself,
+  // leaves as what is propagated in there
   const bool ofClip
       = !p.outer && !process().inputs()
-        && !qobject_cast<const Process::ProcessModel*>(process().parent());
+        && (!qobject_cast<const Process::ProcessModel*>(process().parent())
+            || isOwnAudio(*p.inner));
   if((!outlet && !ofClip) || p.inner->type() == Process::PortType::Message)
     return;
   auto stock = Execution::ForwardStock::make(process(), system());
@@ -390,6 +398,13 @@ void PortsExecutor::propagate(const Pair& p, Execution::Transaction& commands)
       ossia::nodes::disconnect_forward(*g, *out, *parent);
     Execution::ForwardStock::release(std::move(stock));
   });
+}
+
+ossia::inlet_ptr PortsExecutor::inputOf(const Process::Port& inner) const noexcept
+{
+  const auto it
+      = ossia::find_if(m_pairs, [&](const Pair& p) { return p.inner == &inner; });
+  return it != m_pairs.end() ? it->in : ossia::inlet_ptr{};
 }
 
 void PortsExecutor::update()

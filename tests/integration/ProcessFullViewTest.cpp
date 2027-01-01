@@ -125,6 +125,7 @@
 #include <score_test/PatternTabs.hpp>
 #include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
+#include <score_test/PlayedBy.hpp>
 #include <score_test/Project.hpp>
 
 #include <optional>
@@ -1179,7 +1180,7 @@ TEST_CASE(
       automPreset.name = "My curve";
       const auto hostPreset = host.savePreset();
       addNode("Automation (float)", {10., 200.});
-      REQUIRE(children.size() == 2);
+      REQUIRE(score::test::added_in(children) == 2);
 
       pres.setDisplayedProcess(&host);
       spin(200);
@@ -1223,7 +1224,7 @@ TEST_CASE(
       {
         const auto undos = stack.undoable().size();
         drop(preset);
-        REQUIRE(children.size() == 3);
+        REQUIRE(score::test::added_in(children) == 3);
         CHECK(stack.undoable().size() == undos + 1);
         Process::ProcessModel* added{};
         for(auto& c : children)
@@ -1234,10 +1235,10 @@ TEST_CASE(
         CHECK(QLineF{added->position(), expected}.length() < 1.);
         stack.undo();
         spin();
-        CHECK(children.size() == 2);
+        CHECK(score::test::added_in(children) == 2);
         stack.redo();
         spin();
-        CHECK(children.size() == 3);
+        CHECK(score::test::added_in(children) == 3);
         stack.undo();
         spin();
       }
@@ -1272,12 +1273,12 @@ TEST_CASE(
         {
           dropAt(*inside, hostPreset);
           CHECK(stack.undoable().size() == undos);
-          CHECK(children.size() == 2);
+          CHECK(score::test::added_in(children) == 2);
           CHECK(children.find(firstId) != children.end());
         }
         dropAt(*onNode, hostPreset);
         CHECK(stack.undoable().size() == undos + 1);
-        CHECK(children.size() == 2);
+        CHECK(score::test::added_in(children) == 2);
         CHECK(children.find(firstId) == children.end());
         int ofHostKind = 0;
         for(const Process::ProcessModel& c : children)
@@ -1285,7 +1286,7 @@ TEST_CASE(
         CHECK(ofHostKind == 1);
         stack.undo();
         spin();
-        REQUIRE(children.size() == 2);
+        REQUIRE(score::test::added_in(children) == 2);
         CHECK(children.find(firstId) != children.end());
       }
 
@@ -1299,11 +1300,11 @@ TEST_CASE(
       };
       drop(hostPreset);
       CHECK(stack.undoable().size() == undos + 1);
-      CHECK(children.size() == 3);
+      CHECK(score::test::added_in(children) == 3);
       CHECK(ofHostKind() == 1);
       stack.undo();
       spin();
-      CHECK(children.size() == 2);
+      CHECK(score::test::added_in(children) == 2);
 
       // With Ctrl, a menu asks
       if(!score::test::popups_open_on_synthesized_input())
@@ -1322,11 +1323,11 @@ TEST_CASE(
       };
       dropWithCtrl({});
       CHECK(stack.undoable().size() == undos);
-      CHECK(children.size() == 2);
+      CHECK(score::test::added_in(children) == 2);
 
       dropWithCtrl("Add it inside");
       CHECK(stack.undoable().size() == undos + 1);
-      CHECK(children.size() == 3);
+      CHECK(score::test::added_in(children) == 3);
       CHECK(ofHostKind() == 1);
       stack.undo();
       spin();
@@ -1334,11 +1335,11 @@ TEST_CASE(
       dropWithCtrl("Replace the content of this one");
       CHECK(stack.undoable().size() == undos + 1);
       if(!isJs)
-        CHECK(children.size() == 1);
+        CHECK(score::test::added_in(children) == 1);
       CHECK(ofHostKind() == 0);
       stack.undo();
       spin();
-      CHECK(children.size() == 2);
+      CHECK(score::test::added_in(children) == 2);
     }
   });
 }
@@ -1386,12 +1387,12 @@ TEST_CASE(
       spin(100);
 
       auto& children = host.asHost()->childProcesses();
-      REQUIRE(children.size() == 1);
-      CHECK(QLineF{children.begin()->position(), expected}.length() < 1.);
+      REQUIRE(score::test::added_in(children) == 1);
+      CHECK(QLineF{score::test::first_in(children).position(), expected}.length() < 1.);
 
       // One undo step
       doc->commandStack().undo();
-      CHECK(children.size() == 0);
+      CHECK(score::test::added_in(children) == 0);
 
       pres.goUpALevel();
       spin(200);

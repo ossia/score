@@ -47,6 +47,7 @@
 #include <cmath>
 #include <functional>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -294,7 +295,8 @@ TEST_CASE("The empty place of a process which has others", "[empty][drop][gui]")
     QMimeData mime;
     processMime(mime);
     c.check("host", mime, [&] {
-      return const_cast<Process::ProcessHost*>(host->asHost())->childProcesses().size();
+      return std::size_t(score::test::added_in(
+          const_cast<Process::ProcessHost*>(host->asHost())->childProcesses()));
     });
   });
 }

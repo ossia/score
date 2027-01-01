@@ -28,6 +28,7 @@
 
 #include <QMimeData>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -67,7 +68,7 @@ TEST_CASE(
     disp.submit(new Scenario::Command::AddChildProcess{
         *nodal, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
         QPointF{600., 0.}, Id<Process::ProcessModel>{3}});
-    REQUIRE(nodal->nodes.size() == 3);
+    REQUIRE(score::test::added_in(nodal->nodes) == 3);
     auto& autom = nodal->nodes.at(Id<Process::ProcessModel>{1});
     auto& step = nodal->nodes.at(Id<Process::ProcessModel>{2});
     auto& last = nodal->nodes.at(Id<Process::ProcessModel>{3});
@@ -106,7 +107,7 @@ TEST_CASE(
     REQUIRE(pasted);
 
     CHECK(box->processes.size() == box_processes);
-    REQUIRE(nodal->nodes.size() == 6);
+    REQUIRE(score::test::added_in(nodal->nodes) == 6);
     CHECK(document.cables.size() == cables_before + 2);
 
     // The new automation, and the copy of the step sequencer it is cabled to
@@ -127,7 +128,7 @@ TEST_CASE(
     CHECK(new_step->position() == QPointF{340., 40.});
 
     doc->commandStack().undo();
-    CHECK(nodal->nodes.size() == 3);
+    CHECK(score::test::added_in(nodal->nodes) == 3);
     CHECK(document.cables.size() == cables_before);
 
     // Its preset, loaded in another Nodal process: every cable comes along.
@@ -143,7 +144,7 @@ TEST_CASE(
     REQUIRE(other);
     const auto preset = static_cast<const Process::ProcessModel&>(*nodal).savePreset();
     static_cast<Process::ProcessModel&>(*other).loadPreset(preset);
-    CHECK(other->nodes.size() == 3);
+    CHECK(score::test::added_in(other->nodes) == 3);
     CHECK(document.cables.size() == cables_before + 2);
   });
 }
@@ -256,21 +257,21 @@ TEST_CASE(
       if(p["id"].GetInt() == 2)
         p[score::StringConstant().uuid] = "0b0f0c3c-1d2e-4f5a-8b6c-7d8e9f0a1b2c";
 
-    const auto nodes = t.nodal->nodes.size();
+    const auto nodes = score::test::added_in(t.nodal->nodes);
     const auto cables = t.document().cables.size();
     auto cmd = new Scenario::Command::PasteChildProcesses{json, *t.nodal, QPointF{}};
     CHECK(cmd->processIds().size() == 2);
     CommandDispatcher<>{t.doc->context().commandStack}.submit(cmd);
-    CHECK(t.nodal->nodes.size() == nodes + 2);
+    CHECK(score::test::added_in(t.nodal->nodes) == nodes + 2);
     // Both cables had an end on it
     CHECK(t.document().cables.size() == cables);
 
     t.doc->commandStack().undo();
-    CHECK(t.nodal->nodes.size() == nodes);
+    CHECK(score::test::added_in(t.nodal->nodes) == nodes);
     t.doc->commandStack().redo();
-    CHECK(t.nodal->nodes.size() == nodes + 2);
+    CHECK(score::test::added_in(t.nodal->nodes) == nodes + 2);
     t.doc->commandStack().undo();
-    CHECK(t.nodal->nodes.size() == nodes);
+    CHECK(score::test::added_in(t.nodal->nodes) == nodes);
   });
 }
 
@@ -296,7 +297,7 @@ TEST_CASE("Pasting nodes is redone, and reloaded, under the same identifiers", "
         CHECK(t.nodal->nodes.find(id) != t.nodal->nodes.end());
       CHECK(t.document().cables.size() == cables + 2);
       reloaded.undo(t.doc->context());
-      CHECK(t.nodal->nodes.size() == 3);
+      CHECK(score::test::added_in(t.nodal->nodes) == 3);
       CHECK(t.document().cables.size() == cables);
     }
   });
@@ -314,7 +315,7 @@ TEST_CASE("Pasted nodes last as the Nodal process does, and are selected", "[nod
     sel.pushNewSelection(Selection{&to.node(1)});
     const auto mime = mimeOf(from.copy());
     REQUIRE(editor<Scenario::ScenarioEditor>(ctx).paste(QPoint{}, nullptr, *mime, to.doc->context()));
-    REQUIRE(to.nodal->nodes.size() == 6);
+    REQUIRE(score::test::added_in(to.nodal->nodes) == 6);
 
     for(auto& n : to.nodal->nodes)
       CHECK(n.duration() == to.nodal->duration());
@@ -348,7 +349,7 @@ TEST_CASE(
     const auto boxProcesses = t.box->processes.size();
     sel.pushNewSelection(Selection{&t.node(2)});
     CHECK(editor.paste(QPoint{}, nullptr, *mime, t.doc->context()));
-    CHECK(t.nodal->nodes.size() == 6);
+    CHECK(score::test::added_in(t.nodal->nodes) == 6);
     CHECK(t.box->processes.size() == boxProcesses);
     t.doc->commandStack().undo();
 
@@ -356,7 +357,7 @@ TEST_CASE(
     sel.pushNewSelection(Selection{t.box});
     CHECK(editor.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     CHECK(t.box->processes.size() == boxProcesses + 3);
-    CHECK(t.nodal->nodes.size() == 3);
+    CHECK(score::test::added_in(t.nodal->nodes) == 3);
   });
 }
 
@@ -384,7 +385,7 @@ TEST_CASE(
 
     sel.pushNewSelection(Selection{empty});
     REQUIRE(editor.paste(QPoint{}, nullptr, *mime, t.doc->context()));
-    CHECK(empty->nodes.size() == 3);
+    CHECK(score::test::added_in(empty->nodes) == 3);
     CHECK(box.processes.size() == 1);
     CHECK(t.document().cables.size() == cables + 2);
     CHECK(sel.currentSelection().size() == 3);
@@ -393,11 +394,11 @@ TEST_CASE(
       CHECK(n.duration() == empty->duration());
 
     stack.undo();
-    CHECK(empty->nodes.size() == 0);
+    CHECK(score::test::added_in(empty->nodes) == 0);
     CHECK(box.processes.size() == 1);
     CHECK(t.document().cables.size() == cables);
     stack.redo();
-    CHECK(empty->nodes.size() == 3);
+    CHECK(score::test::added_in(empty->nodes) == 3);
     CHECK(t.document().cables.size() == cables + 2);
   });
 }
@@ -413,7 +414,7 @@ TEST_CASE(
     t.doc->context().selectionStack.pushNewSelection(Selection{t.nodal});
     REQUIRE(::editor<Scenario::ScenarioEditor>(ctx).paste(
         QPoint{}, nullptr, *mime, t.doc->context()));
-    CHECK(t.nodal->nodes.size() == 3);
+    CHECK(score::test::added_in(t.nodal->nodes) == 3);
     CHECK(t.box->processes.size() == processes + 3);
 
     t.doc->commandStack().undo();
@@ -465,7 +466,7 @@ TEST_CASE("Nodes pasted twice in the same process do not land on each other", "[
     auto& ed = editor<Scenario::ScenarioEditor>(ctx);
     REQUIRE(ed.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     REQUIRE(ed.paste(QPoint{}, nullptr, *mime, t.doc->context()));
-    REQUIRE(t.nodal->nodes.size() == 9);
+    REQUIRE(score::test::added_in(t.nodal->nodes) == 9);
     // Nine places
     std::vector<QPointF> places;
     for(auto& n : t.nodal->nodes)

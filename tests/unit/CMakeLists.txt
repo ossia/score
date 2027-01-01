@@ -270,6 +270,13 @@ if(TARGET score_plugin_clips AND TARGET score_plugin_media)
               score_plugin_scenario score_plugin_audio score_plugin_automation score_plugin_curve
               score_plugin_gfx
               score_lib_process)
+    score_add_test(test_unit_outputs
+      SOURCES OutputsTest.cpp
+      APP
+      PLUGINS score_plugin_clips score_plugin_nodal score_plugin_media score_plugin_engine
+              score_plugin_scenario score_plugin_audio score_plugin_automation score_plugin_curve
+              score_plugin_gfx
+              score_lib_process)
   endif()
   if(TARGET score_plugin_nodal)
     score_add_test(test_unit_clip_seek

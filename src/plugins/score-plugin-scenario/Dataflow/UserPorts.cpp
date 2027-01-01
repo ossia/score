@@ -3,7 +3,10 @@
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Process.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
+
 #include <Dataflow/Commands/UserPorts.hpp>
+#include <Dataflow/Outputs.hpp>
 #include <Dataflow/UserPorts.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -52,6 +55,14 @@ outletsLeaving(const QObject& content, Process::PortType type)
         proc.outlets(), [&](const Process::Outlet* o) { return o->type() == type; });
   };
 
+  const auto leaves = [&](const QObject* from, const QObject& inside) {
+    for(; from && from != &content; from = from->parent())
+      if(auto proc = qobject_cast<const Process::ProcessModel*>(from);
+         proc && !passes(*proc, inside))
+        return false;
+    return from == &content;
+  };
+
   std::vector<const Process::Outlet*> res;
   for(const auto outlet : content.findChildren<const Process::Outlet*>())
   {
@@ -61,22 +72,19 @@ outletsLeaving(const QObject& content, Process::PortType type)
     if(auto owner = qobject_cast<const Process::ProcessModel*>(outlet->parent());
        owner && !ossia::contains(owner->outlets(), outlet))
       continue;
-    const QObject* p = outlet->parent()->parent();
-    for(; p && p != &content; p = p->parent())
-      if(auto proc = qobject_cast<const Process::ProcessModel*>(p); proc && !passes(*proc, *outlet))
-        break;
-    if(p == &content)
+    if(leaves(outlet->parent()->parent(), *outlet))
       res.push_back(outlet);
   }
 
-  // What is cabled to the outputs of a clip, whose content this is
+  // What is cabled to the outputs of a clip, at any depth too
   const auto doc = score::IDocument::try_documentFromObject(content);
-  if(!doc || qobject_cast<const Process::ProcessModel*>(&content))
+  if(!doc)
     return res;
-  for(const auto block :
-      content.findChildren<const Process::ProcessModel*>(Qt::FindDirectChildrenOnly))
+  for(const auto block : content.findChildren<const Process::ProcessModel*>())
   {
-    if(!block->madeByParent())
+    if(!block->madeByParent()
+       || qobject_cast<const Process::ProcessModel*>(block->parent())
+       || !leaves(block->parent(), *block))
       continue;
     for(const Process::Inlet* in : block->inlets())
       if(in->type() == type)
@@ -198,6 +206,30 @@ score::Command* UserPortList::makeOutletFor(
     const QObject&, Process::PortType type, QString name) const
 {
   return makeAdd(false, type, std::move(name));
+}
+
+const Process::Inlet*
+UserPortList::output(const QObject&, Process::PortType) const noexcept
+{
+  return nullptr;
+}
+
+score::Command*
+UserPortList::makeOutput(const QObject& inside, Process::PortType type) const
+{
+  return output(inside, type) ? nullptr : makeOutletFor(inside, type, {});
+}
+
+bool UserPortList::setPropagates(
+    const Process::Outlet& inside, bool propagates,
+    const score::DocumentContext& ctx) const
+{
+  if(!hasOutputs() || inside.type() == Process::PortType::Message)
+    return false;
+  Scenario::Command::Macro m{new PropagateOutlet, ctx};
+  Dataflow::setPropagates(m, inside, propagates);
+  m.commit();
+  return true;
 }
 
 bool UserPortList::canAddFor(

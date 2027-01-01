@@ -110,6 +110,20 @@ private:
     void loadCounterpart(bool input, int position, const QByteArray& data) override;
     std::vector<const Process::Outlet*>
     leavingBy(const Process::Outlet& outlet) const override;
+    bool hasOutputs() const noexcept override { return true; }
+    const Process::Inlet*
+    output(const QObject& inside, Process::PortType type) const noexcept override;
+    score::Command*
+    makeOutput(const QObject& inside, Process::PortType type) const override;
+    void setOwnPortInside(bool input, bool there) override;
+    std::vector<NewPort> newInletsFor(const QObject& inside) const override;
+    std::vector<NewPort> newOutletsFor(const QObject& inside) const override;
+    score::Command* makeInletFor(
+        const QObject& inside, Process::PortType type, QString name) const override;
+    score::Command* makeOutletFor(
+        const QObject& inside, Process::PortType type, QString name) const override;
+    //! Null too in a lane or a pad, which do not use it
+    score::Command* makeOwnPortInside(bool input) const override;
     void inserted(Process::Port& port) override;
     void removed(Process::Port& port) override;
     Model& nodal() const noexcept;
