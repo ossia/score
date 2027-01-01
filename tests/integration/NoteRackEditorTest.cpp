@@ -4386,9 +4386,14 @@ TEST_CASE("Note rack editor: a pad says why it is silent", "[noterack][ui][gui]"
     // Followed under a mouse that does not move
     m.setLights(true, {});
     CHECK(!says("Silent"));
-    e.presenter->toggleMute(a);
+    const auto mute = [&](bool on) {
+      auto p = *m.pad(a);
+      p.mute = on;
+      setPad(m, p, dc);
+    };
+    mute(true);
     CHECK(says("it is muted"));
-    e.presenter->toggleMute(a);
+    mute(false);
     CHECK(!says("Silent"));
     auto p = *m.pad(b);
     p.solo = true;
