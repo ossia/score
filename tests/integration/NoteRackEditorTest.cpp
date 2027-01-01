@@ -65,7 +65,6 @@
 #include <QDirIterator>
 #include <QPainter>
 #include <QTemporaryDir>
-#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -4427,8 +4426,20 @@ TEST_CASE("Note rack editor: the menu of the cuts stays open", "[noterack][ui][g
       return res;
     };
     const auto click = [&](const QString& text) {
-      QTest::mouseClick(
-          menu, Qt::LeftButton, {}, menu->actionGeometry(act(text)).center());
+      const QPointF at = menu->actionGeometry(act(text)).center();
+      const QPointF global = menu->mapToGlobal(at);
+      for(const auto type : {QEvent::MouseMove, QEvent::MouseButtonPress,
+                             QEvent::MouseButtonRelease})
+      {
+        QMouseEvent ev{
+            type,
+            at,
+            global,
+            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+            {}};
+        QApplication::sendEvent(menu, &ev);
+      }
       settle();
       REQUIRE(menu);
       CHECK(menu->isVisible());
@@ -4454,7 +4465,8 @@ TEST_CASE("Note rack editor: the menu of the cuts stays open", "[noterack][ui][g
 
     click("No other pad");
     CHECK(!act("C#2")->isChecked());
-    QTest::keyClick(menu, Qt::Key_Escape);
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, {}};
+    QApplication::sendEvent(menu, &escape);
     settle();
     CHECK((!menu || !menu->isVisible()));
     while(e.commands() > n)
