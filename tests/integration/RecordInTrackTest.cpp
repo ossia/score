@@ -489,6 +489,117 @@ TEST_CASE("Sounds are recorded in a clip from the menu of its track", "[recordin
   });
 }
 
+TEST_CASE(
+    "Side by side in a track, each pass is a clip on the one file",
+    "[recording][clips][audio][passes]")
+{
+  inApp([](Fixture& f) {
+    QTemporaryDir dir;
+    const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+
+    f.play();
+    Recording::RecordOptions opt;
+    opt.passes = Recording::RecordOptions::Passes::SideBySide;
+    opt.passBars = 0.25;
+    opt.takesHost = f.track;
+    Recording::RecordSession session{f.ctx, opt};
+    REQUIRE(session.addSource(*sound.outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    spin(1900);
+    session.stop();
+    REQUIRE(spin_until([&] { return finished; }));
+    f.engine.execution().request_stop();
+    spin(200);
+
+    REQUIRE(f.track->clips.size() >= 3);
+    std::vector<const Clips::TrackClip*> clips;
+    for(auto& c : f.track->clips)
+      clips.push_back(&c);
+    std::ranges::sort(clips, {}, [](auto c) { return c->start().impl; });
+    QString file;
+    for(std::size_t i = 0; i < clips.size(); i++)
+    {
+      INFO(i);
+      REQUIRE(score::test::played_by(clips[i]->content()).size() == 1);
+      auto& take = safe_cast<Media::Sound::ProcessModel&>(
+          *score::test::played_by(clips[i]->content()).front());
+      const auto path = take.file()->absoluteFileName();
+      if(i == 0)
+        file = path;
+      CHECK(path == file);
+      CHECK(!take.loops());
+      if(i + 1 < clips.size())
+      {
+        CHECK(std::abs(clips[i]->content().duration.defaultDuration().msec() - 500.) < 1.);
+        CHECK(std::abs((clips[i + 1]->start() - clips[i]->start()).msec() - 500.) < 1.);
+      }
+      int channels{};
+      const auto rec = score::test::read_wav(path, channels);
+      const auto in_file = std::llround(take.startOffset().msec() * rate / 1000.) * channels;
+      REQUIRE(in_file >= 0);
+      REQUIRE(in_file < std::ssize(rec));
+      const auto heard = std::llround(rec[in_file] * 1e6) - 1;
+      const auto at = std::llround(
+          clips[i]->start().impl / ossia::flicks_per_second<double> * rate);
+      CHECK(std::abs(heard - at) <= 2);
+    }
+  });
+}
+
+TEST_CASE(
+    "Recorded in an interval that is there, it keeps its length and what follows stays",
+    "[recording][passes][length]")
+{
+  using Passes = Recording::RecordOptions::Passes;
+  const auto passes
+      = GENERATE(Passes::One, Passes::Alternatives, Passes::SideBySide, Passes::LastOnly);
+  CAPTURE(int(passes));
+  inApp([&](Fixture& f) {
+    QTemporaryDir dir;
+    const int rate = f.app.settings<Audio::Settings::Model>().getRate();
+    const auto ramp = dir.filePath("ramp.wav");
+    score::test::write_ramp_wav(ramp, rate, rate * 20);
+    auto& sound = f.add<Media::Sound::ProcessModel>(ramp);
+    auto& scenar = score::test::base_scenario(f.doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, f.ctx};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.6);
+    auto& into = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(7000), 0.6});
+    m.createIntervalAfter(scenar, into.endState(), {TimeVal::fromMsecs(9000), 0.6});
+    m.commit();
+    const auto placed = [&] {
+      std::vector<std::pair<TimeVal, TimeVal>> res;
+      for(auto& itv : scenar.intervals)
+        res.emplace_back(itv.date(), itv.duration.defaultDuration());
+      return res;
+    };
+    const auto before = placed();
+    const auto processes = into.processes.size();
+
+    f.play();
+    Recording::RecordOptions opt;
+    opt.passes = passes;
+    opt.passBars = 0.25;
+    opt.takesInto = &into;
+    Recording::RecordSession session{f.ctx, opt};
+    REQUIRE(session.addSource(*sound.outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    spin(1400);
+    session.stop();
+    REQUIRE(spin_until([&] { return finished; }));
+    f.engine.execution().request_stop();
+    spin(200);
+    CHECK(into.processes.size() > processes);
+    CHECK(placed() == before);
+  });
+}
+
 TEST_CASE("A take goes on past the default duration of an interval that still runs", "[recording][clips][audio][flexible]")
 {
   const bool armed = GENERATE(false, true);
