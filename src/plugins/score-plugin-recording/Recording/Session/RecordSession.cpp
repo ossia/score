@@ -2004,8 +2004,8 @@ bool RecordSession::placePasses(
     // Where in the loop the start of the box falls, for each moment of the box
     // to hear what was played there
     const int64_t phase = (((p.start + shift) % len) + len) % len;
-    // At the start of the box: the content starts with it
-    const int64_t rotate = ownBox ? 0 : phase;
+    // At the start of the box: the content starts with it. Only a loop is turned.
+    const int64_t rotate = ownBox || !loops ? 0 : phase;
     // The clips of the passes share the sound recorded, each from where it starts in it
     const bool whole = clipEach && s.audio;
     const QString file = whole ? t.file
