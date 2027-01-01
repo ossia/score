@@ -1,6 +1,7 @@
 #include "MessagesPresenter.hpp"
 
 #include <Device/Address/AddressSettings.hpp>
+#include <State/MessageListSerialization.hpp>
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
