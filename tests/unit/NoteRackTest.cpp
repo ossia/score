@@ -909,10 +909,18 @@ Script {
     CHECK(play(42) == std::pair{1.25, 0.75});
 
     // Until it does something with it
-    cable(
+    auto& acts = cable(
         doc, *displays[1]->outlets().front(),
         *m.graph(*m.pad(watched))->asHost()->childProcesses().at(*m.pad(watched)->source)
              .inlets().front());
+    r.sync();
+    CHECK(play(42) == std::pair{1.25, 1.25});
+
+    // A cable that is off tells it nothing
+    acts.setEnabled(false);
+    r.sync();
+    CHECK(play(42) == std::pair{1.25, 0.75});
+    acts.setEnabled(true);
     r.sync();
     CHECK(play(42) == std::pair{1.25, 1.25});
   });

@@ -373,6 +373,9 @@ void Executor::updateEvents(PadExecution& p, const Pad& pad)
     connect(
         inner, &Process::Port::cablesChanged, this, &Executor::rebuildLater,
         Qt::UniqueConnection);
+    connect(
+        inner, &Process::Port::cableSwitched, this, &Executor::rebuildLater,
+        Qt::UniqueConnection);
     p.takesNotes = isUsed(*inner);
   }
   for(std::size_t k = 0; k < ports.size(); k++)
@@ -382,6 +385,9 @@ void Executor::updateEvents(PadExecution& p, const Pad& pad)
     {
       connect(
           inner, &Process::Port::cablesChanged, this, &Executor::rebuildLater,
+          Qt::UniqueConnection);
+      connect(
+          inner, &Process::Port::cableSwitched, this, &Executor::rebuildLater,
           Qt::UniqueConnection);
       connect(
           inner, &Process::Port::addressChanged, this, &Executor::rebuildLater,
@@ -408,7 +414,7 @@ bool Executor::isUsed(const Process::Port& port)
     for(const auto& path : from.cables())
     {
       const auto cable = path.try_find(ctx);
-      const auto to = cable ? cable->sink().try_find(ctx) : nullptr;
+      const auto to = cable && cable->enabled() ? cable->sink().try_find(ctx) : nullptr;
       const auto process = to ? Process::parentProcess(to) : nullptr;
       if(!process || ossia::contains(seen, process))
         continue;
@@ -419,6 +425,9 @@ bool Executor::isUsed(const Process::Port& port)
       {
         connect(
             out, &Process::Port::cablesChanged, this, &Executor::rebuildLater,
+            Qt::UniqueConnection);
+        connect(
+            out, &Process::Port::cableSwitched, this, &Executor::rebuildLater,
             Qt::UniqueConnection);
         connect(
             out, &Process::Port::addressChanged, this, &Executor::rebuildLater,
