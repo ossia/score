@@ -355,6 +355,12 @@ ReplaceScenarioContent::ReplaceScenarioContent(
     return;
   }
 
+  QObjectList gone;
+  for(const auto itv : intervals)
+    if(savedIn(m_old.intervals, itv->id()))
+      gone.push_back(itv);
+  m_buses = saveBuses(gone, ctx);
+
   const auto replaced = [&](const Path<Process::Port>& port) {
     const QObject* obj = port.try_find(ctx);
     while(obj && obj->parent() != parent)
@@ -429,22 +435,25 @@ std::vector<ObjectPath> ReplaceScenarioContent::replaced() const
 
 void ReplaceScenarioContent::undo(const score::DocumentContext& ctx) const
 {
+  const SoloMuteScope solos{ctx, &m_buses};
   replace(m_path.find(ctx), m_new, m_old, ctx);
+  restoreBuses(m_buses, ctx);
 }
 
 void ReplaceScenarioContent::redo(const score::DocumentContext& ctx) const
 {
+  const SoloMuteScope solos{ctx};
   replace(m_path.find(ctx), m_old, m_new, ctx);
 }
 
 void ReplaceScenarioContent::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_old << m_new;
+  s << m_path << m_old << m_new << m_buses;
 }
 
 void ReplaceScenarioContent::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_old >> m_new;
+  s >> m_path >> m_old >> m_new >> m_buses;
 }
 
 //! Only what every scenario has

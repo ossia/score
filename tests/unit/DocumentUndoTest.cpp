@@ -519,6 +519,15 @@ TEST_CASE("The preset of a scenario replaces what is in one", "[undo][preset][sc
                     TimeVal::fromMsecs(9000), 0.8, false});
     REQUIRE(scenario.intervals.size() == 3);
 
+    auto& buses = scenario_document(doc).busIntervals;
+    scenario_document(doc).addBus(changed);
+    REQUIRE(buses.size() == 1);
+    replace();
+    CHECK(buses.empty());
+    doc.commandStack().undo();
+    REQUIRE(buses.size() == 1);
+    CHECK(buses.front()->parent() == &scenario);
+
     check_undo(doc, replace);
     CHECK(ScenarioContent{scenario} == content);
     CHECK(scenario_document(doc).cables.size() == cables);

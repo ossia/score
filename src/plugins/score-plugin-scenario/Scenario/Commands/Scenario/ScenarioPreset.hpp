@@ -2,6 +2,7 @@
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
 
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
+#include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -78,6 +79,7 @@ protected:
 private:
   Path<ProcessModel> m_path;
   Content m_old, m_new;
+  SavedBuses m_buses;
 };
 
 //! The ports of the preset, then its content.
