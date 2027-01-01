@@ -4351,7 +4351,8 @@ TEST_CASE("Play from here: from the box, the state or the point the menu was ope
       State,
       Point,
       Source,
-      Start
+      Start,
+      Opened
     };
     struct Case
     {
@@ -4360,7 +4361,7 @@ TEST_CASE("Play from here: from the box, the state or the point the menu was ope
     };
     // A box from 1 s to 4 s, a gap, the recorded sound in a box from 5 s
     for(const Case cs : {Case{Box, 1000.}, Case{State, 4000.}, Case{Point, 2500.},
-                         Case{Source, 5000.}, Case{Start, 0.}})
+                         Case{Source, 5000.}, Case{Start, 0.}, Case{Opened, 2500.}})
     {
       INFO("case " << int(cs.where));
       auto* doc = score::test::new_document(ctx);
@@ -4383,12 +4384,14 @@ TEST_CASE("Play from here: from the box, the state or the point the menu was ope
       REQUIRE(std::abs(a->date().msec() - 1000.) < 1.);
       score::SelectionDispatcher{doc->context().selectionStack}.select(*sound);
       RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
-      restore.s.setPlayFromHere(cs.where != Start);
+      restore.s.setPlayFromHere(cs.where != Start && cs.where != Opened);
 
       Recording::RecordMenuTarget t;
       t.scenario = &scenar;
       t.point = {TimeVal::fromMsecs(2500), 0.5};
-      if(cs.where == Box)
+      // Opened in the box, at the date of the point
+      t.dated = cs.where == Opened;
+      if(cs.where == Box || cs.where == Opened)
         t.box = a;
       else if(cs.where == State)
         t.after = &Scenario::endState(*a, scenar);

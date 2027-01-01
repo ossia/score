@@ -830,10 +830,11 @@ void addRecordEntries(
   }
 
   // In the time of what the takes go in
-  const TimeVal date = target.box && !target.host
-                           ? std::max(TimeVal::zero(), target.point.date - target.box->date())
-                           : target.point.date;
   const bool dated = target.dated;
+  const TimeVal date
+      = !target.box || target.host ? target.point.date
+        : dated ? std::max(TimeVal::zero(), target.point.date - target.box->date())
+                : TimeVal::zero();
 
   // What is recorded is named on a line of its own, its choices under it:
   // the processes selected, else those armed (what the Record button
