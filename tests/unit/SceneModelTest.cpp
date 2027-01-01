@@ -620,6 +620,14 @@ TEST_CASE("an inlet follows the scenes", "[unit][scenes][follow]")
     REQUIRE(matched.values.size() == 1);
     REQUIRE(matched.values.at(other.scenes[0].id) == ossia::value{0.75f});
 
+    // At the same place in another document, where the scenes have other ids
+    Process::SceneSettings again;
+    again.lastId = 10;
+    again.add(QStringLiteral("Chorus"));
+    const auto there = Process::matchFollow(*inlet.sceneFollow(), path, again);
+    REQUIRE(there.values.size() == 1);
+    REQUIRE(there.values.at(again.scenes[0].id) == ossia::value{0.75f});
+
     // Turned off, it is kept
     auto off = *inlet.sceneFollow();
     off.enabled = false;

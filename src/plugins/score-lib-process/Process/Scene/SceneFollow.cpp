@@ -24,7 +24,7 @@ bool SceneFollow::isFor(
   // The root interval has the same path in every document
   return owner == interval && ossia::all_of(names, [&](const auto& n) {
     const auto s = scenes.find(n.first);
-    return !s || s->name == n.second;
+    return s ? s->name == n.second : !scenes.find(n.second);
   });
 }
 
