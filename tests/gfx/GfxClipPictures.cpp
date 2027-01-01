@@ -1348,7 +1348,8 @@ TEST_CASE("What is dropped in a patch has the name of its file", "[gfx][nodal][d
     view->dropReceived({50., 50.}, mime);
     std::vector<QString> names;
     for(const auto& child : patch.asHost()->childProcesses())
-      names.push_back(child.metadata().getName());
+      if(!child.madeByParent())
+        names.push_back(child.metadata().getName());
     std::ranges::sort(names);
     CHECK(names == std::vector<QString>{"still", "stripes"});
   });

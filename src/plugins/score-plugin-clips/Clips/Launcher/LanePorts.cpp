@@ -173,6 +173,13 @@ std::optional<Id<Lane>> LanePorts::laneAround(const QObject& inside) const noexc
   return std::nullopt;
 }
 
+const Process::Inlet*
+LanePorts::output(const QObject& inside, Process::PortType type) const noexcept
+{
+  const auto clip = clipAround(inside);
+  return clip ? Clips::output(*clip, type) : nullptr;
+}
+
 Process::Inlets LanePorts::inletsFor(const QObject& inside) const
 {
   const auto lane = laneAround(inside);

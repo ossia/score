@@ -3,6 +3,7 @@
 // project. See PresetFilesTest for what is common to all presets.
 
 #include <Effect/EffectLayer.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ApplicationPlugin.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Preset.hpp>
@@ -474,7 +475,8 @@ TEST_CASE(
     };
     const auto clip = [&](const auto& item) {
       const auto* p = sound(item.content());
-      CHECK(p->outlet->propagate());
+      CHECK_FALSE(p->outlet->propagate());
+      CHECK(Process::isCabledToOutputs(*p->outlet));
     };
 
     SECTION("note rack pad")

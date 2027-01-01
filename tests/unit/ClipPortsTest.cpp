@@ -748,10 +748,13 @@ TEST_CASE("A clip has the outputs of its lane", "[launcher][outputs][undo]")
 
     const auto before = f.json();
     const bool cabled = GENERATE(false, true);
-    if(cabled)
-      cable(
-          f, *effectOf(l.clips.at(a)).outlets()[0],
-          *output(l.clips.at(a).clip(), PortType::Audio));
+    // It was when it was dropped. Without, as the previews saved it.
+    if(!cabled)
+    {
+      Process::setPropagates(*effectOf(l.clips.at(a)).outlets()[0], false, f.ctx);
+      submit(
+          f, new Process::SetPropagate{*effectOf(l.clips.at(a)).outlets()[0], true});
+    }
     const auto there = f.json();
 
     // The outlets of the other lane are its outputs, with the one that it needs
@@ -771,8 +774,11 @@ TEST_CASE("A clip has the outputs of its lane", "[launcher][outputs][undo]")
     stack.redo();
     CHECK(f.json() == after);
     stack.undo();
-    if(cabled)
+    if(!cabled)
+    {
       stack.undo();
+      stack.undo();
+    }
     CHECK(f.json() == before);
 
     // Those that the menu of the node offers are for the lane

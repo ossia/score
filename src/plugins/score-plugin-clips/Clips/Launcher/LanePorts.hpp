@@ -70,6 +70,9 @@ public:
   [[nodiscard]] std::vector<NewPort> newInlets(const Id<Lane>& lane) const;
   score::Command* makeRemove(const Process::Port& port) const override;
   bool haveOwnNodes() const noexcept override { return true; }
+  bool hasOutputs() const noexcept override { return true; }
+  const Process::Inlet*
+  output(const QObject& inside, Process::PortType type) const noexcept override;
 
   Process::Inlets inletsFor(const QObject& inside) const override;
   std::vector<NewPort> newInletsFor(const QObject& inside) const override;

@@ -393,7 +393,7 @@ TEST_CASE("What a launcher sends by a cable is sent by its record", "[clips][for
     p.clips.push_back({clip.id(), clip.placement(), {}});
     p.played.push_back({.clip = 0, .lane = clip.lane(), .length = ms(1000)});
     REQUIRE(Launcher::writePerformance(launcher, p).size() == 1);
-    CHECK(model.cables.size() == 2);
+    CHECK(score::test::cables_outside(model, f.ctx) == 2);
     const auto after = save_as_json(f.doc);
     CHECK(heard(false) == live);
 

@@ -2240,7 +2240,7 @@ TEST_CASE("The outlets of a lane go where it goes", "[launcher][outlets]")
       REQUIRE(copy.cables().size() == 1);
       CHECK(&copy.cables()[0].find(f.ctx).source().find(f.ctx) == &copy);
       CHECK(!l.lanePorts().find(id, PortType::Midi)->propagate());
-      CHECK(model.cables.size() == 2);
+      CHECK(score::test::cables_outside(model, f.ctx) == 2);
       CHECK(outside.inlets()[0]->cables().size() == 2);
     }
     SECTION("the clips pasted elsewhere")
