@@ -31,7 +31,10 @@ enum VariantBits : uint8_t
   variant_color = 4,
   variant_points = 8,
   //! Points with a width of their own (gaussian splats)
-  variant_size = 16
+  variant_size = 16,
+  //! Each point is an instance of six vertices, the corners of its square:
+  //! for Direct3D, which has neither gl_PointSize nor gl_PointCoord
+  variant_quads = 32
 };
 
 // The uniforms every shader of the Model Display renderer declares: renderer
@@ -117,10 +120,13 @@ layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv;
 layout(location = 3) out vec4 v_color;
 layout(location = 4) out vec2 v_bary;
+#if defined(SCENE_QUADS)
+layout(location = 5) out vec2 v_point;
+#endif
 
 )_" scene_default_uniforms scene_draw_uniforms R"_(
 
-#if defined(SCENE_POINTS)
+#if defined(SCENE_POINTS) && !defined(SCENE_QUADS)
 out gl_PerVertex { vec4 gl_Position; float gl_PointSize; };
 #else
 out gl_PerVertex { vec4 gl_Position; };
@@ -166,7 +172,16 @@ void main()
     size = clamp(max(size, width * scale * perUnit / depth), 1.0, 40.0);
   }
 #endif
+#if defined(SCENE_QUADS)
+  const vec2 corners[6] = vec2[6](
+      vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+      vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+  const vec2 side = corners[gl_VertexIndex % 6];
+  gl_Position.xy += side * (size / renderer.renderSize) * gl_Position.w;
+  v_point = 0.5 + 0.5 * side;
+#else
   gl_PointSize = size;
+#endif
 #endif
 }
 )_";
@@ -177,6 +192,11 @@ layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
 layout(location = 3) in vec4 v_color;
 layout(location = 4) in vec2 v_bary;
+#if defined(SCENE_QUADS)
+layout(location = 5) in vec2 v_point;
+#elif defined(SCENE_POINTS)
+#define v_point gl_PointCoord
+#endif
 layout(location = 0) out vec4 fragColor;
 
 )_" scene_draw_uniforms R"_(
@@ -227,7 +247,7 @@ void main()
 #if defined(SCENE_SIZE)
   {
     // A disc, darker towards its edge: each one reads as a small ball
-    const vec2 d = gl_PointCoord * 2.0 - 1.0;
+    const vec2 d = v_point * 2.0 - 1.0;
     const float r2 = dot(d, d);
     if(r2 > 1.0)
       discard;
@@ -412,6 +432,14 @@ uint8_t attributesOf(const ossia::geometry& g) noexcept
     }
   }
   return bits;
+}
+
+//! Drawn as one list of vertices: these can be made instances, for quads.
+//! Any other geometry keeps points of one pixel on Direct3D.
+bool isVertexList(const ossia::geometry& g) noexcept
+{
+  return g.index.buffer < 0 && g.instances == 1 && !g.indirect_count.handle
+         && g.cpu_draw_commands.empty();
 }
 
 uint64_t layoutOf(const ossia::geometry& g) noexcept
@@ -630,6 +658,7 @@ uint64_t SceneDrawer::meshFor(const ossia::mesh_primitive& prim)
   MeshEntry e;
   e.attributes = attributesOf(*geom);
   e.layout = layoutOf(*geom);
+  e.vertexList = isVertexList(*geom);
   e.spec.meshes = std::make_shared<ossia::mesh_list>();
   e.spec.meshes->meshes.push_back(std::move(*geom));
   e.used = true;
@@ -658,6 +687,7 @@ uint64_t SceneDrawer::meshFor(const ossia::geometry_spec& spec, std::size_t inde
   MeshEntry e;
   e.attributes = attributesOf(g);
   e.layout = layoutOf(g);
+  e.vertexList = isVertexList(g);
   if(spec.meshes->meshes.size() == 1)
   {
     // The very geometry the producer published: the RenderList shares its
@@ -775,6 +805,8 @@ bool SceneDrawer::ensureShaders(score::gfx::RenderList& renderer, int variant)
     defines += QStringLiteral("#define SCENE_POINTS 1\n");
   if((variant & variant_points) && (variant & variant_size))
     defines += QStringLiteral("#define SCENE_SIZE 1\n");
+  if(variant & variant_quads)
+    defines += QStringLiteral("#define SCENE_QUADS 1\n");
 
   const QString vs = defines + QString::fromUtf8(scene_vertex_shader);
   const QString fs = defines + QString::fromUtf8(scene_default_uniforms)
@@ -796,7 +828,15 @@ bool SceneDrawer::ensureShaders(score::gfx::RenderList& renderer, int variant)
 
 uint64_t SceneDrawer::pipelineKey(const MeshEntry& m) const noexcept
 {
-  return hashCombine(hashCombine(m.layout, m.attributes), uint64_t(m_mode));
+  return hashCombine(
+      hashCombine(m.layout, m.attributes | (drawsQuads(m) ? variant_quads : 0)),
+      uint64_t(m_mode));
+}
+
+bool SceneDrawer::drawsQuads(const MeshEntry& m) const noexcept
+{
+  return m_pointQuads && m.vertexList
+         && (Mode(m_mode) == Mode::Points || (m.attributes & variant_points));
 }
 
 score::gfx::Pipeline SceneDrawer::makePipeline(
@@ -809,7 +849,9 @@ score::gfx::Pipeline SceneDrawer::makePipeline(
   // Asked for, or what the geometry is made of
   const bool cloud = m.attributes & variant_points;
   const bool points = Mode(m_mode) == Mode::Points || cloud;
-  const int variant = m.attributes | (points ? variant_points : 0);
+  const bool quads = drawsQuads(m);
+  const int variant
+      = m.attributes | (points ? variant_points : 0) | (quads ? variant_quads : 0);
   if(!ensureShaders(renderer, variant))
     return {};
   const auto& [vs, fs] = *m_shaders[variant];
@@ -829,7 +871,24 @@ score::gfx::Pipeline SceneDrawer::makePipeline(
     delete ps;
     return {};
   }
-  if(points)
+  if(quads)
+  {
+    // One point per instance. What already stepped per instance is that of the
+    // only one there was: it keeps its first element, at a rate no draw reaches
+    const auto layout = ps->vertexInputLayout();
+    ossia::small_vector<QRhiVertexInputBinding, 8> bindings;
+    for(auto it = layout.cbeginBindings(); it != layout.cendBindings(); ++it)
+      bindings.emplace_back(
+          it->stride(), QRhiVertexInputBinding::PerInstance,
+          it->classification() == QRhiVertexInputBinding::PerVertex ? 1u : 0x7fffffffu);
+    QRhiVertexInputLayout perPoint;
+    perPoint.setBindings(bindings.begin(), bindings.end());
+    perPoint.setAttributes(layout.cbeginAttributes(), layout.cendAttributes());
+    ps->setVertexInputLayout(perPoint);
+    ps->setTopology(QRhiGraphicsPipeline::Triangles);
+    ret.plan.point_quads = true;
+  }
+  else if(points)
     ps->setTopology(QRhiGraphicsPipeline::Points);
   else if(
       Mode(m_mode) == Mode::Wireframe && rhi.isFeatureSupported(QRhi::NonFillPolygonMode)
@@ -1099,6 +1158,9 @@ void SceneDrawer::update(
     return;
   }
   auto& rhi = *renderer.state.rhi;
+  m_pointQuads = renderer.state.api == score::gfx::GraphicsApi::D3D11
+                 || renderer.state.api == score::gfx::GraphicsApi::D3D12
+                 || m_forceQuads;
 
   if(const int mode = m_node.sceneMode(); mode != m_mode)
   {

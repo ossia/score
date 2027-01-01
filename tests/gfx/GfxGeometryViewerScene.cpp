@@ -606,3 +606,135 @@ TEST_CASE(
   CHECK(std::abs(std::min(p[0], p[1]) - 64) <= 2);
   CHECK(std::abs(std::max(p[0], p[1]) - 191) <= 2);
 }
+
+namespace
+{
+//! Points in memory, three numbers of position and three of colour each, and
+//! a width of their own if `width` is above 0.
+ossia::mesh_component_ptr pointsOf(const std::vector<std::array<float, 6>>& points, float width)
+{
+  auto held = std::make_shared<std::vector<float>>();
+  for(const auto& p : points)
+  {
+    held->insert(held->end(), p.begin(), p.end());
+    held->push_back(width);
+  }
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(held, held->data());
+  bd.byte_size = int64_t(held->size() * sizeof(float));
+  buf->resource = std::move(bd);
+  buf->dirty_index = 1;
+  ossia::mesh_primitive prim;
+  prim.topology = ossia::primitive_topology::points;
+  prim.vertex_count = uint32_t(points.size());
+  prim.vertex_buffers.push_back(buf);
+  const auto attribute = [&](auto semantic, auto format, uint32_t offset) {
+    ossia::vertex_attribute a;
+    a.semantic = semantic;
+    a.format = format;
+    a.byte_offset = offset;
+    a.byte_stride = 28;
+    prim.attributes.push_back(a);
+  };
+  attribute(ossia::attribute_semantic::position, ossia::vertex_format::float3, 0);
+  attribute(ossia::attribute_semantic::color0, ossia::vertex_format::float3, 12);
+  if(width > 0.f)
+    attribute(ossia::attribute_semantic::width, ossia::vertex_format::float1, 24);
+  auto mesh = std::make_shared<ossia::mesh_component>();
+  mesh->primitives.push_back(std::move(prim));
+  return mesh;
+}
+
+Shot pointsShot(score::gfx::GraphicsApi api, bool quads)
+{
+  auto node = std::make_shared<ossia::scene_node>();
+  node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{
+          // Splats, two of them one in front of the other
+          pointsOf(
+              {{-1.f, 1.f, 0.f, 1.f, 0.f, 0.f},
+               {-0.6f, 0.8f, 0.5f, 0.f, 1.f, 0.f},
+               {1.f, 1.f, -1.f, 0.f, 0.f, 1.f}},
+              1.f),
+          // And points, which take the size of the view
+          pointsOf(
+              {{-1.f, -1.f, 0.f, 1.f, 1.f, 0.f}, {1.f, -1.f, 0.f, 0.f, 1.f, 1.f}}, 0.f)});
+  auto state = std::make_shared<ossia::scene_state>();
+  state->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  state->version = 1;
+  state->dirty_index = 1;
+
+  Shot s;
+  if(quads)
+    qputenv("SCORE_GFX_POINT_QUADS", "1");
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto mailbox = std::make_shared<Gfx::SceneEditor::SceneMailbox>();
+    mailbox->set(state);
+    auto src = std::make_unique<Gfx::SceneEditor::Node>(mailbox);
+    auto* srcNode = src.get();
+    auto gv = std::make_unique<Gfx::GeometryViewer::GeometryViewerNode>();
+    gv->processControl(11, false);
+    gv->processControl(12, false);
+    gv->setHostView({.eye = {0.f, 0.f, 5.f}, .fov = 50.f, .point_size = 9.f});
+    auto* gvNode = gv.get();
+    const int source = p.addNode(std::move(src));
+    const int viewer = p.addNode(std::move(gv));
+    if(source < 0 || viewer < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(srcNode->output[0], gvNode->input[1]);
+    const int sink = p.addSink({200, 120});
+    p.wire(p.nodeImageOut(viewer, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  qunsetenv("SCORE_GFX_POINT_QUADS");
+  return s;
+}
+}
+
+TEST_CASE(
+    "Geometry viewer: points drawn as quads, as on Direct3D, look like points",
+    "[gfx][threedim][viewer]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const Shot points = pointsShot(api, false);
+  if(points.skipped)
+    SKIP("backend unavailable");
+  const Shot quads = pointsShot(api, true);
+  INFO("error=" << points.error << quads.error);
+  REQUIRE(points.error.empty());
+  REQUIRE(quads.error.empty());
+
+  // Pixels of a pure colour: the discs, and the squares of nine pixels.
+  const auto lit = [](const ReadbackImage& img) {
+    std::array<int, 3> n{};
+    for(int y = 0; y < img.height; y++)
+      for(int x = 0; x < img.width; x++)
+        for(int c = 0; c < 3; c++)
+          n[c] += img.at(x, y)[c] > 150;
+    return n;
+  };
+  const auto expected = lit(points.img);
+  CAPTURE(expected[0], expected[1], expected[2]);
+  for(int c = 0; c < 3; c++)
+    REQUIRE(expected[c] > 200);
+  const auto got = lit(quads.img);
+  CAPTURE(got[0], got[1], got[2]);
+  // Up to the pixels at the very edge.
+  CHECK(differing(points.img, quads.img) < 40);
+}

@@ -76,6 +76,8 @@ private:
     uint8_t attributes{};
     //! The vertex layout, for sharing pipelines
     uint64_t layout{};
+    //! Neither indexed nor instanced
+    bool vertexList{};
     //! The geometry its producer published, whose contents may change in
     //! place: acquired every frame, as the single geometry is
     bool live{};
@@ -123,6 +125,8 @@ private:
 
   bool ensureShaders(score::gfx::RenderList& renderer, int variant);
   uint64_t pipelineKey(const MeshEntry& m) const noexcept;
+  //! Whether the points of a mesh are drawn as squares of two triangles
+  bool drawsQuads(const MeshEntry& m) const noexcept;
   score::gfx::Pipeline makePipeline(
       score::gfx::RenderList& renderer, const MeshEntry& m, const EdgePass& pass,
       QRhiShaderResourceBindings* srb);
@@ -149,9 +153,13 @@ private:
   ossia::hash_map<uint64_t, MeshEntry> m_meshes;
   ossia::hash_map<uint64_t, TextureEntry> m_textures;
 
-  //! Shaders by variant: normal, uv, colour, points
-  std::array<std::optional<std::pair<QShader, QShader>>, 32> m_shaders;
-  std::array<bool, 32> m_shaderFailed{};
+  //! Shaders by variant: normal, uv, colour, points, width, quads
+  std::array<std::optional<std::pair<QShader, QShader>>, 64> m_shaders;
+  std::array<bool, 64> m_shaderFailed{};
+  //! The graphics API has no point size
+  bool m_pointQuads{};
+  //! To test them where points have a size
+  const bool m_forceQuads{qEnvironmentVariableIsSet("SCORE_GFX_POINT_QUADS")};
 
   ossia::small_vector<EdgePass, 2> m_passes;
   QRhiBuffer* m_drawUBO{};
