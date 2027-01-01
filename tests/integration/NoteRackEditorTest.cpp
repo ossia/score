@@ -769,6 +769,80 @@ TEST_CASE("Note rack editor: a pad is taken to another note", "[noterack][ui][gu
   });
 }
 
+TEST_CASE(
+    "Note rack editor: the mouse plays each pad that it goes over",
+    "[noterack][ui][gui]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    auto& dc = doc.context();
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), dc);
+    const auto b = addPad(m, -1, 37, js_key, bell(0.25), dc);
+    Editor e{doc, m};
+    using Played = std::vector<std::pair<int32_t, bool>>;
+    Played played;
+    e.view->actions.play
+        = [&](int32_t id, uint8_t v) { played.emplace_back(id, v > 0); };
+    const auto body = [&](int note, int32_t id) {
+      return e.view->rect({Part::Pad, note, id}).center();
+    };
+    const auto seen = [&] { return std::exchange(played, {}); };
+    const int n = e.commands();
+
+    e.mouse(QEvent::GraphicsSceneMousePress, body(36, a));
+    CHECK(seen() == Played{{a, true}});
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(36, a) + QPointF{20., 0.});
+    CHECK(seen().empty());
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(37, b));
+    CHECK(seen() == Played{{a, false}, {b, true}});
+    // Over the name of another as well
+    e.mouse(QEvent::GraphicsSceneMouseMove, e.pad(a));
+    CHECK(seen() == Played{{b, false}, {a, true}});
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(38, 0));
+    CHECK(seen() == Played{{a, false}});
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(37, b));
+    CHECK(seen() == Played{{b, true}});
+    e.mouse(QEvent::GraphicsSceneMouseMove, {-50., -50.});
+    CHECK(seen() == Played{{b, false}});
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(37, b));
+    seen();
+    e.mouse(QEvent::GraphicsSceneMouseRelease, body(37, b));
+    CHECK(seen() == Played{{b, false}});
+    CHECK(m.pad(a)->note == 36);
+    CHECK(m.pad(b)->note == 37);
+    CHECK(e.commands() == n);
+
+    // The mouse is taken away
+    e.mouse(QEvent::GraphicsSceneMousePress, body(36, a));
+    e.mouse(QEvent::GraphicsSceneMouseMove, body(37, b));
+    seen();
+    QEvent ungrab{QEvent::UngrabMouse};
+    e.view->scene()->sendEvent(e.view, &ungrab);
+    CHECK(seen() == Played{{b, false}});
+    CHECK(!e.view->inGesture());
+
+    // By its name, it moves
+    e.drag({e.pad(a), e.note(40)});
+    CHECK(m.pad(a)->note == 40);
+    CHECK(seen() == Played{{a, true}, {a, false}});
+  });
+}
+
+TEST_CASE(
+    "Note rack editor: the line of the name of a pad is lighter",
+    "[noterack][ui][gui][paint]")
+{
+  in_editor([](score::Document& doc, Model& m) {
+    const auto a = addPad(m, -1, 36, js_key, bell(0.5), doc.context());
+    Editor e{doc, m};
+    e.view->selectPad(0);
+    const auto r = e.view->rect({Part::Pad, 36, a});
+    const auto at = [&](double y) {
+      return e.picture({r.right() - 6., r.y() + y, 2., 2.}).pixelColor(0, 0).lightness();
+    };
+    CHECK(at(8.) > at(30.));
+  });
+}
+
 TEST_CASE("Note rack editor: processes are dropped on pads", "[noterack][ui][gui]")
 {
   in_editor([](score::Document& doc, Model& m) {
@@ -2965,10 +3039,10 @@ TEST_CASE("Note rack editor: an empty pad is dim, with its note", "[noterack][ui
       // Between the accent stripe and the picture.
       return qGray(img.pixel(5, img.height() / 2));
     };
-    const auto ink = [&](const QImage& img, const QRect& box) {
+    const auto ink = [&](const QImage& img, const QRect& box, std::optional<int> on = {}) {
       REQUIRE(!box.isEmpty());
       REQUIRE(img.rect().contains(box));
-      const int ground = body(img);
+      const int ground = on.value_or(body(img));
       int peak = 0;
       for(int y = box.top(); y <= box.bottom(); ++y)
         for(int x = box.left(); x <= box.right(); ++x)
@@ -2999,7 +3073,7 @@ TEST_CASE("Note rack editor: an empty pad is dim, with its note", "[noterack][ui
 
     // The text of the help is not drawn
     CHECK(m.padName(*m.pad(empty)) == "(empty)");
-    CHECK(ink(unnamed, title) == 0);
+    CHECK(ink(unnamed, title, qGray(unnamed.pixel(title.topLeft()))) == 0);
     auto p = *m.pad(empty);
     p.name = "(empty)";
     setPad(m, p, dc);

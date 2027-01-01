@@ -87,6 +87,8 @@ const QColor& color(const score::BrushSet& b)
 constexpr double tall_pad = 32.;
 //! Where its name starts
 constexpr double name_left = 7.;
+//! Of the line of its name, that moves the pad
+constexpr double handle_height = 19.;
 //! From there, what it plays is drawn between them
 constexpr double picture_from = 52.;
 //! From there, the name of the note is under the plus
@@ -851,6 +853,13 @@ bool View::isOnTitle(const NoteRack::Pad& pad, QPointF pos) const noexcept
   return r.height() < tall_pad || (pos.y() >= line.top() && pos.y() < line.bottom());
 }
 
+QRectF View::handleRect(const NoteRack::Pad& pad) const noexcept
+{
+  const auto r = rect({Part::Pad, pad.note, pad.id});
+  return r.height() >= tall_pad ? QRectF{r.x(), r.y(), r.width(), handle_height}
+                                : QRectF{r.x(), r.y(), name_left, r.height()};
+}
+
 std::optional<Process::TitleLine> View::title() const
 {
   if(!m_mouse || m_alone || m_drag == Drag::Moving)
@@ -943,6 +952,15 @@ void View::paintPad(QPainter& p, int note, bool markAtRest) const
     p.setPen(Qt::NoPen);
     p.setBrush(mix(body, own, 0.75 * light));
     p.drawRoundedRect(r, 3., 3.);
+    {
+      auto lighter = style().light;
+      lighter.setAlphaF(0.1);
+      p.save();
+      p.setClipRect(handleRect(pad), Qt::IntersectClip);
+      p.setBrush(lighter);
+      p.drawRoundedRect(r, 3., 3.);
+      p.restore();
+    }
     p.setBrush(mix(enabled ? tint.border : style().cell[0], style().light, light));
     p.drawRoundedRect(QRectF{r.x(), r.y(), 3., r.height()}, 1.5, 1.5);
 
@@ -1329,6 +1347,17 @@ void View::release()
     actions.play(id, 0);
 }
 
+void View::play(Hit h, double y)
+{
+  if(h.pad == m_played)
+    return;
+  release();
+  if(h.pad == 0)
+    return;
+  m_played = h.pad;
+  actions.play(h.pad, velocityAt(rect(h), y));
+}
+
 void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
   event->accept();
@@ -1349,10 +1378,10 @@ void View::mousePressEvent(QGraphicsSceneMouseEvent* event)
     m_cursor = h.index;
   if(h.part == Part::Pad && h.pad != 0)
   {
-    m_played = h.pad;
-    actions.play(h.pad, velocityAt(rect(h), event->pos().y()));
+    play(h, event->pos().y());
     selectPad(h.pad);
-    m_drag = Drag::Pad;
+    const auto pad = m_model.pad(h.pad);
+    m_drag = pad && handleRect(*pad).contains(event->pos()) ? Drag::Pad : Drag::Playing;
     return;
   }
 
@@ -1482,6 +1511,13 @@ void View::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
         update();
       if(h.part == Part::Bank)
         showBank(h.index);
+      break;
+    }
+    case Drag::Playing: {
+      const auto h = wholePad(hit(pos));
+      if(std::exchange(m_hover, h) != h)
+        update();
+      play(h, pos.y());
       break;
     }
     case Drag::None:

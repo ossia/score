@@ -202,6 +202,7 @@ private:
   void moveCursor(int dx, int dy);
   void setCursorNote(int note, bool last);
   void release();
+  void play(Hit h, double y);
   void dragValue(QPointF pos);
   void setLevel(Process::Level level, double value);
 
@@ -221,6 +222,8 @@ private:
   std::optional<Process::TitleLine> title() const;
   //! All of a small one is its title.
   bool isOnTitle(const NoteRack::Pad& pad, QPointF pos) const noexcept;
+  //! What moves a pad: the line of its name, or the left of a small one
+  QRectF handleRect(const NoteRack::Pad& pad) const noexcept;
   //! On the + of an empty place
   bool isOnAdd(Hit h, QPointF pos) const noexcept;
   void paintBar(QPainter&) const;
@@ -238,6 +241,8 @@ private:
     //! A pad that may be taken to another note.
     Pad,
     Moving,
+    //! Each pad that the mouse goes over
+    Playing,
     //! A number, upwards.
     Value,
     Level,
