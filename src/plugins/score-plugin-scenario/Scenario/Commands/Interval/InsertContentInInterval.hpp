@@ -59,6 +59,7 @@ private:
 
   Rack m_oldRack;
   FullRack m_oldFullRack;
+  bool m_oldSmallVisible{};
 
   CopiedCables m_cables;
 };
