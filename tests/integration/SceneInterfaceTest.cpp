@@ -6,7 +6,10 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Effect/EffectLayer.hpp>
+#include <Process/Preset.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Scene/SceneFollow.hpp>
 
 #include <State/Widgets/Values/TypeComboBox.hpp>
@@ -109,10 +112,12 @@
 #include <QStatusTipEvent>
 #include <QStyleOptionGraphicsItem>
 #include <QTableView>
+#include <QTemporaryDir>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -124,6 +129,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <score_test/App.hpp>
+#include <score_test/Box.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Explorer.hpp>
 #include <score_test/Keyboard.hpp>
@@ -3684,6 +3690,100 @@ TEST_CASE("the state of a scene is edited as a table", "[integration][scenes][gu
     doc->commandStack().undo();
     REQUIRE(!proc->scriptable());
     REQUIRE(itv.scenes()->scenes[0].messages.size() == 1);
+  });
+}
+
+TEST_CASE(
+    "all that the table of a scene speaks of can be dropped there",
+    "[integration][scenes][gui][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    auto& itv = base_interval(*doc);
+    auto& stack = doc->commandStack();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new AddScene{itv, QStringLiteral("Verse")});
+    const auto id = itv.scenes()->scenes[0].id;
+    auto proc = score::test::add_process(*doc, smooth_uuid, {});
+    REQUIRE(proc);
+    QTemporaryDir dir;
+    Scenario::SceneMessagesModel m{itv, doc->context(), nullptr};
+    m.setScene(id);
+
+    const auto sent = [&] { return itv.scenes()->scenes[0].messages.size(); };
+    const auto drop = [&](const QMimeData& mime) {
+      REQUIRE(sent() == 0);
+      const auto processes = itv.processes.size();
+      const int before = stack.currentIndex();
+      REQUIRE(ossia::any_of(
+          m.mimeTypes(), [&](const QString& type) { return mime.hasFormat(type); }));
+      REQUIRE(m.canDropMimeData(&mime, Qt::CopyAction, -1, -1, {}));
+      REQUIRE(m.dropMimeData(&mime, Qt::CopyAction, -1, -1, {}));
+      process_events();
+      CHECK(stack.currentIndex() == before + 1);
+      const auto res = std::pair{int(sent()), int(itv.processes.size() - processes)};
+      stack.undo();
+      process_events();
+      CHECK(sent() == 0);
+      CHECK(itv.processes.size() == processes);
+      return res;
+    };
+
+    // Of the score
+    const auto [controls, none] = drop(*score::test::process_drag(*proc));
+    CHECK(controls > 2);
+    CHECK(none == 0);
+    CHECK(drop(*score::test::process_drag(*proc, true)) == std::pair{controls, 0});
+
+    // Of the library
+    {
+      QMimeData mime;
+      Mime<Process::ProcessData>::Serializer{mime}.serialize(
+          {UuidKey<Process::ProcessModel>::fromString(smooth_uuid), "Smooth", {}});
+      CHECK(drop(mime) == std::pair{controls, 1});
+    }
+    const auto preset = proc->savePreset().toMimeData();
+    {
+      QMimeData mime;
+      mime.setData(score::mime::processpreset(), preset);
+      CHECK(drop(mime) == std::pair{controls, 1});
+    }
+    const auto file = [&](const char* name, const QByteArray& data) {
+      const auto path = dir.filePath(name);
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(data);
+      auto mime = std::make_unique<QMimeData>();
+      mime->setUrls({QUrl::fromLocalFile(path)});
+      return mime;
+    };
+    CHECK(drop(*file("Smooth.scp", preset)) == std::pair{controls, 1});
+    CHECK(
+        drop(*file(
+            "Smooth.layer",
+            [&] {
+      auto other = score::test::new_document(app);
+      auto copied = score::test::add_process(*other, smooth_uuid, {});
+      return score::test::process_drag(*copied)->data(score::mime::layerdata());
+    }()))
+        == std::pair{controls, 1});
+    {
+      QMimeData state;
+      Mime<State::MessageList>::Serializer{state}.serialize(
+          {{State::parseAddressAccessor("dev:/pad").value(), 1.f},
+           {State::parseAddressAccessor("dev:/foo").value(), 2.f}});
+      CHECK(drop(state) == std::pair{2, 0});
+      CHECK(
+          drop(*file("State.cues", state.data(score::mime::messagelist())))
+          == std::pair{2, 0});
+    }
+
+    // Nothing that a scene could send
+    const int before = stack.currentIndex();
+    const auto text = file("Notes.nothing", "hello");
+    CHECK_FALSE(m.canDropMimeData(text.get(), Qt::CopyAction, -1, -1, {}));
+    CHECK_FALSE(m.dropMimeData(text.get(), Qt::CopyAction, -1, -1, {}));
+    CHECK(stack.currentIndex() == before);
   });
 }
 

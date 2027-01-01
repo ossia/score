@@ -443,7 +443,7 @@ void SceneList::dragEnterEvent(QDragEnterEvent* event)
   if(event->source() == this)
     return QListWidget::dragEnterEvent(event);
   m_droppable
-      = drop && (draggedTrigger(*event->mimeData()) || canDropInSceneState(*event->mimeData()));
+      = drop && (draggedTrigger(*event->mimeData()) || canDropInScene(*event->mimeData(), m_interval.context()));
   event->setAccepted(m_droppable);
 }
 

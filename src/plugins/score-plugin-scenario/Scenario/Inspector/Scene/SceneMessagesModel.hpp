@@ -35,6 +35,9 @@ public:
   Qt::ItemFlags flags(const QModelIndex& index) const override;
   Qt::DropActions supportedDropActions() const override;
   QStringList mimeTypes() const override;
+  bool canDropMimeData(
+      const QMimeData* mime, Qt::DropAction action, int row, int column,
+      const QModelIndex& parent) const override;
   bool dropMimeData(
       const QMimeData* mime, Qt::DropAction action, int row, int column,
       const QModelIndex& parent) override;

@@ -12,9 +12,13 @@
 #include <Process/Scene/Scene.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Application/Drops/DroppedProcesses.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Commands/State/SnapshotProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -28,10 +32,14 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
 #include <QMainWindow>
 #include <QMimeData>
+#include <QPointer>
 #include <QStatusTipEvent>
 #include <QTimer>
+#include <QUrl>
 
 namespace Scenario
 {
@@ -142,6 +150,27 @@ bool canDropInSceneState(const QMimeData& mime)
   return mime.hasFormat(score::mime::port()) || mime.hasFormat(score::mime::layerdata());
 }
 
+static bool addMessages(
+    const IntervalModel& interval, const Process::Scene& scene,
+    const State::MessageList& added, const score::DocumentContext& ctx)
+{
+  if(added.empty())
+    return false;
+  auto messages = scene.messages;
+  for(const auto& m : added)
+  {
+    auto it = ossia::find_if(
+        messages, [&](const State::Message& r) { return r.address == m.address; });
+    if(it != messages.end())
+      it->value = m.value;
+    else
+      messages.push_back(m);
+  }
+  CommandDispatcher<>{ctx.commandStack}.submit(
+      new Command::SetSceneMessages{interval, scene.id, std::move(messages)});
+  return true;
+}
+
 bool dropInSceneState(
     const IntervalModel& interval, const Id<Process::Scene>& id, const QMimeData& mime,
     const score::DocumentContext& ctx)
@@ -152,22 +181,7 @@ bool dropInSceneState(
     return false;
   if(mime.hasFormat(score::mime::messagelist()))
   {
-    const auto added = draggedMessages(mime);
-    if(added.empty())
-      return false;
-    auto messages = scene->messages;
-    for(const auto& m : added)
-    {
-      auto it = ossia::find_if(
-          messages, [&](const State::Message& r) { return r.address == m.address; });
-      if(it != messages.end())
-        it->value = m.value;
-      else
-        messages.push_back(m);
-    }
-    CommandDispatcher<>{ctx.commandStack}.submit(
-        new Command::SetSceneMessages{interval, id, std::move(messages)});
-    return true;
+    return addMessages(interval, *scene, draggedMessages(mime), ctx);
   }
 
   // The controls that are not published yet become so in the same undo step
@@ -183,14 +197,117 @@ bool dropInSceneState(
   }
   if(mime.hasFormat(score::mime::layerdata()))
   {
-    const auto processes
-        = draggedProcesses(readJson(mime.data(score::mime::layerdata())), ctx);
+    const auto json = readJson(mime.data(score::mime::layerdata()));
+    auto processes = draggedProcesses(json, ctx);
+    if(processes.empty())
+      if(const auto proc = draggedFromHere(json, ctx))
+        processes.push_back(proc);
     if(processes.empty())
       return false;
     Command::snapshotProcessesInScene(interval, id, processes, ctx);
     return true;
   }
   return false;
+}
+
+static bool isCues(const QUrl& url)
+{
+  return QFileInfo{url.toLocalFile()}.suffix() == QLatin1String("cues");
+}
+
+static bool isProcessFile(const QUrl& url)
+{
+  const auto suffix = QFileInfo{url.toLocalFile()}.suffix();
+  return suffix == QLatin1String("scp") || suffix == QLatin1String("layer");
+}
+
+static State::MessageList savedMessages(const QList<QUrl>& files)
+{
+  State::MessageList res;
+  for(const auto& url : files)
+    if(QFile f{url.toLocalFile()}; f.open(QIODevice::ReadOnly))
+      if(const auto json = readJson(f.readAll()); json.IsArray())
+        ossia::insert_at_end(res, JsonValue{json}.to<State::MessageList>());
+  return res;
+}
+
+bool canDropInScene(const QMimeData& mime, const score::DocumentContext& ctx)
+{
+  if(canDropInSceneState(mime) || mime.hasFormat(score::mime::processdata())
+     || mime.hasFormat(score::mime::processpreset()))
+    return true;
+  const auto urls = mime.urls();
+  return !urls.empty()
+         && (ossia::all_of(urls, isCues) || ossia::any_of(urls, isProcessFile)
+             || !draggedSnippet(mime).isEmpty()
+             || ctx.app.interfaces<Process::ProcessDropHandlerList>().canDrop(mime, ctx));
+}
+
+static bool addToInterval(
+    Command::Macro& m, const IntervalModel& interval, const DroppedProcesses& dropped,
+    const score::DocumentContext& ctx)
+{
+  if(dropped.preset)
+    return m.loadProcessFromPreset(interval, *dropped.preset);
+  if(dropped.layer)
+    return DropLayerInInterval::perform(interval, ctx, m, *dropped.layer);
+  score::Dispatcher_T disp{m};
+  for(const auto& made : dropped.processes)
+    if(auto p = m.createProcessInNewSlot(
+           interval, made.creation, newProcessPosition(interval));
+       p && made.setup)
+      made.setup(*p, disp);
+  return true;
+}
+
+bool dropInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& id, const QMimeData& mime,
+    const score::DocumentContext& ctx)
+{
+  const auto scene = interval.scenes() ? interval.scenes()->find(id) : nullptr;
+  if(!scene || !canDropInScene(mime, ctx))
+    return false;
+  if(mime.hasFormat(score::mime::messagelist()) || mime.hasFormat(score::mime::port()))
+    return dropInSceneState(interval, id, mime, ctx);
+  if(mime.hasFormat(score::mime::layerdata())
+     && dropInSceneState(interval, id, mime, ctx))
+    return true;
+  if(const auto urls = mime.urls(); !urls.empty() && ossia::all_of(urls, isCues))
+    return addMessages(interval, *scene, savedMessages(urls), ctx);
+
+  const auto snippet = draggedSnippet(mime);
+  // The menu of a file runs its own event loop
+  const QPointer alive{&interval};
+  const auto dropped = snippet.isEmpty()
+                           ? droppedProcesses(mime, ctx, Process::dropChooserMenu(ctx))
+                           : std::vector<DroppedProcesses>{};
+  if(!alive || (snippet.isEmpty() && dropped.empty()))
+    return false;
+
+  std::vector<Id<Process::ProcessModel>> before;
+  before.reserve(interval.processes.size());
+  for(const auto& proc : interval.processes)
+    before.push_back(proc.id());
+  Command::Macro m{new Command::DropProcessInIntervalMacro, ctx};
+  if(!snippet.isEmpty())
+    insertSnippetInInterval(m, ctx, interval, QPointF{}, snippet);
+  std::vector<const Process::ProcessModel*> added;
+  for(const auto& d : dropped)
+  {
+    // Saved from this document: it is there already, and stays where it is
+    if(const auto here = d.layer ? draggedFromHere(*d.layer, ctx) : nullptr)
+      added.push_back(here);
+    else
+      addToInterval(m, interval, d, ctx);
+  }
+  for(const auto& proc : interval.processes)
+    if(!ossia::contains(before, proc.id()))
+      added.push_back(&proc);
+  if(!Command::snapshotProcessesInScene(m, interval, id, added))
+    return false;
+  m.showRack(interval);
+  m.commit();
+  return true;
 }
 
 void setSceneTrigger(

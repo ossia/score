@@ -48,6 +48,15 @@ SCORE_PLUGIN_SCENARIO_EXPORT bool dropInSceneState(
     const IntervalModel& interval, const Id<Process::Scene>& scene, const QMimeData& mime,
     const score::DocumentContext& ctx);
 
+//! As the two above, with what the library has: files of messages, and processes,
+//! presets, layers, snippets and files that make processes. These are added to the
+//! interval in the same undo step.
+SCORE_PLUGIN_SCENARIO_EXPORT bool
+canDropInScene(const QMimeData& mime, const score::DocumentContext& ctx);
+SCORE_PLUGIN_SCENARIO_EXPORT bool dropInScene(
+    const IntervalModel& interval, const Id<Process::Scene>& scene, const QMimeData& mime,
+    const score::DocumentContext& ctx);
+
 //! Sets the trigger of a scene, an undo step, and says it in the status bar.
 SCORE_PLUGIN_SCENARIO_EXPORT void setSceneTrigger(
     const IntervalModel& interval, const Id<Process::Scene>& scene,

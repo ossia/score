@@ -104,14 +104,14 @@ void snapshotControlInState(
 namespace
 {
 template <typename Dispatcher>
-void submitSnapshot(
+bool sendInScene(
     const IntervalModel& interval, const Id<Process::Scene>& id,
     State::MessageList added, Dispatcher& disp)
 {
   const auto scenes = interval.scenes();
   const auto scene = scenes ? scenes->find(id) : nullptr;
   if(!scene || added.empty())
-    return disp.rollback();
+    return false;
   auto messages = scene->messages;
   for(auto& m : added)
   {
@@ -123,8 +123,26 @@ void submitSnapshot(
       messages.push_back(std::move(m));
   }
   disp.submit(new SetSceneMessages{interval, id, std::move(messages)});
-  disp.commit();
+  return true;
 }
+
+template <typename Dispatcher>
+void submitSnapshot(
+    const IntervalModel& interval, const Id<Process::Scene>& id,
+    State::MessageList added, Dispatcher& disp)
+{
+  if(sendInScene(interval, id, std::move(added), disp))
+    disp.commit();
+  else
+    disp.rollback();
+}
+}
+
+bool snapshotProcessesInScene(
+    Macro& m, const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const std::vector<const Process::ProcessModel*>& processes)
+{
+  return sendInScene(interval, scene, snapshotMessages(processes, m), m);
 }
 
 void snapshotProcessesInScene(

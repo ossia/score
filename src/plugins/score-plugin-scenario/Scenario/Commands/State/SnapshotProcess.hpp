@@ -57,6 +57,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT void snapshotProcessesInScene(
     const IntervalModel& interval, const Id<Process::Scene>& scene,
     const std::vector<const Process::ProcessModel*>& processes,
     const score::DocumentContext& ctx);
+//! Same, with what else the macro does. False if they have nothing to send.
+SCORE_PLUGIN_SCENARIO_EXPORT bool snapshotProcessesInScene(
+    Macro& m, const IntervalModel& interval, const Id<Process::Scene>& scene,
+    const std::vector<const Process::ProcessModel*>& processes);
 SCORE_PLUGIN_SCENARIO_EXPORT void snapshotControlInScene(
     const IntervalModel& interval, const Id<Process::Scene>& scene,
     const Process::ControlInlet& control, const score::DocumentContext& ctx);

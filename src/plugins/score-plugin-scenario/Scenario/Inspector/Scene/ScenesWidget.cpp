@@ -273,7 +273,7 @@ ScenesWidget::ScenesWidget(
     if(auto e = draggedTrigger(mime))
       setTrigger(row, *std::move(e));
     else
-      dropInSceneState(m_interval, Id<Process::Scene>{s->id}, mime, m_ctx);
+      dropInScene(m_interval, Id<Process::Scene>{s->id}, mime, m_ctx);
   };
   connect(m_trigger, &TriggerExpressionWidget::enabled, this, [this] {
     enableTrigger(m_list->currentRow(), true);

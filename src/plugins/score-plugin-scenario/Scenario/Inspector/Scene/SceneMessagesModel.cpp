@@ -172,12 +172,21 @@ Qt::DropActions SceneMessagesModel::supportedDropActions() const
 
 QStringList SceneMessagesModel::mimeTypes() const
 {
-  return {score::mime::messagelist(), score::mime::layerdata(), score::mime::port()};
+  return {
+      score::mime::messagelist(),   score::mime::layerdata(),
+      score::mime::port(),          score::mime::processdata(),
+      score::mime::processpreset(), QStringLiteral("text/uri-list")};
+}
+
+bool SceneMessagesModel::canDropMimeData(
+    const QMimeData* mime, Qt::DropAction, int, int, const QModelIndex&) const
+{
+  return mime && m_scene && canDropInScene(*mime, m_ctx);
 }
 
 bool SceneMessagesModel::dropMimeData(
     const QMimeData* mime, Qt::DropAction, int, int, const QModelIndex&)
 {
-  return mime && m_scene && dropInSceneState(m_interval, *m_scene, *mime, m_ctx);
+  return mime && m_scene && dropInScene(m_interval, *m_scene, *mime, m_ctx);
 }
 }
