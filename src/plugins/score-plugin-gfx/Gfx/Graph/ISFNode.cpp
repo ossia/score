@@ -571,16 +571,13 @@ QSize ISFNode::computeTextureSize(
   // $WIDTH / $HEIGHT, then per input: an image's size, a float's or long's
   // value. Inputs create zero (a written buffer or image), one, or several
   // ($USER sizes) input ports: walk them with the canonical counts, not one
-  // port each. The same walk names the variables and refreshes their values.
-  auto collect = [&](std::vector<double>& values, std::vector<std::string>* names) {
-    values.clear();
-    auto add = [&](std::string name, double v) {
-      values.push_back(v);
-      if(names)
-        names->push_back(std::move(name));
-    };
-    add("var_WIDTH", res.width());
-    add("var_HEIGHT", res.height());
+  // port each. The same walk names the variables and refreshes their values:
+  // add(prefix, input name, value), nothing being allocated for the latter,
+  // which happens in every frame.
+  const auto forEachVariable = [&](auto&& add) {
+    const std::string noInput;
+    add("var_WIDTH", noInput, res.width());
+    add("var_HEIGHT", noInput, res.height());
     walk_descriptor_inputs(
         m_descriptor, [&](const isf::input& input, port_counts cur, port_counts delta) {
       if(delta.inlets == 0 || cur.inlets >= (int)this->input.size())
@@ -592,16 +589,16 @@ QSize ISFNode::computeTextureSize(
         QSize sz = origSize;
         if(cur.samplers < (int)inputSamplers.size() && inputSamplers[cur.samplers].texture)
           sz = inputSamplers[cur.samplers].texture->pixelSize();
-        add("var_WIDTH_" + input.name, sz.width());
-        add("var_HEIGHT_" + input.name, sz.height());
+        add("var_WIDTH_", input.name, sz.width());
+        add("var_HEIGHT_", input.name, sz.height());
       }
       else if(ossia::get_if<isf::float_input>(&input.data))
       {
-        add("var_" + input.name, *(float*)port->value);
+        add("var_", input.name, *(float*)port->value);
       }
       else if(ossia::get_if<isf::long_input>(&input.data))
       {
-        add("var_" + input.name, *(int*)port->value);
+        add("var_", input.name, *(int*)port->value);
       }
     });
   };
@@ -612,14 +609,16 @@ QSize ISFNode::computeTextureSize(
     if(cached->width == pass.width_expression && cached->height == pass.height_expression)
       e = cached.get();
 
-  std::vector<double> current;
   if(e)
   {
-    collect(current, nullptr);
-    if(current.size() != e->values.size())
+    std::size_t count = 0;
+    forEachVariable([&](const char*, const std::string&, double v) {
+      if(count < e->values.size())
+        e->values[count] = v;
+      count++;
+    });
+    if(count != e->values.size())
       e = nullptr; // the inputs changed shape: compile again
-    else
-      std::copy(current.begin(), current.end(), e->values.begin());
   }
   if(!e)
   {
@@ -631,7 +630,10 @@ QSize ISFNode::computeTextureSize(
     fresh->width = pass.width_expression;
     fresh->height = pass.height_expression;
     std::vector<std::string> names;
-    collect(fresh->values, &names);
+    forEachVariable([&](const char* prefix, const std::string& input, double v) {
+      names.push_back(prefix + input);
+      fresh->values.push_back(v);
+    });
     auto compile = [&](ossia::math_expression& expr, std::string text) {
       if(text.empty())
         return false;

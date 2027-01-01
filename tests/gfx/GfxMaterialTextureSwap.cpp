@@ -319,6 +319,44 @@ void main()
 }
 )__";
 
+// Reads the placement of the first material that has one, for the extension
+// texture slot 15 (volume thickness): red = as the test placed it, green =
+// slot 0 is the identity, blue = no material has any.
+constexpr const char* kFsPlacementTable = R"__(/*{
+  "DESCRIPTION": "scene_material_wrap probe: the placement of extension texture 15.",
+  "CREDIT": "test",
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "CATEGORIES": ["TEST-SYNTHETIC", "TEST-SCENE"],
+  "VERTEX_INPUTS": [ { "TYPE": "vec4", "NAME": "position" } ],
+  "VERTEX_OUTPUTS": [ { "TYPE": "vec2", "NAME": "v_uv" } ],
+  "FRAGMENT_INPUTS": [ { "TYPE": "vec2", "NAME": "v_uv" } ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "INPUTS": [],
+  "AUXILIARY": [
+    { "NAME": "scene_material_wrap", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "entries", "TYPE": "uvec4[]" } ] }
+  ]
+}*/
+void main()
+{
+    int n = min(scene_material_wrap.entries.length(), 64);
+    uint first = 0u;
+    for(int i = 0; i < n && first == 0u; ++i)
+        first = scene_material_wrap.entries[i].w;
+    vec4 place = uintBitsToFloat(scene_material_wrap.entries[first + 30u]);
+    uvec4 rest = scene_material_wrap.entries[first + 31u];
+    bool ok = first != 0u
+        && place == vec4(0.25, 0.5, 2.0, 4.0)
+        && uintBitsToFloat(rest.x) == 0.75 && rest.y == 1u;
+    // An extension texture of the same material that is not placed: identity.
+    bool same = uintBitsToFloat(scene_material_wrap.entries[first])
+                == vec4(0.0, 0.0, 1.0, 1.0);
+    isf_FragColor = vec4(ok ? 1.0 : 0.0, same ? 1.0 : 0.0,
+                         first == 0u ? 1.0 : 0.0, 1.0);
+}
+)__";
+
 bool writeTextFile(const QString& path, const char* text)
 {
   QFile f{path};
@@ -758,6 +796,9 @@ struct DynOutcome
   bool framesDiffer = false;
   // The textures the raster node's geometry names after phase 2, by value.
   std::vector<const void*> publishedAfterSwap;
+  // Frames of phase 2 whose geometry names texB, and those among them that
+  // still name texA, under any name.
+  int framesWithB = 0, framesWithBoth = 0;
 };
 
 DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = false)
@@ -831,8 +872,30 @@ DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = fal
 
     // ---- Phase 2: swap the handle to texB (green), same size/format,
     //      same material stable_id -- the fast-path change kind. ----
+    const auto published = [&] {
+      std::vector<const void*> textures;
+      if(auto* rl = p.sink(sink)->renderer())
+        if(auto it = p.isf(raster)->renderedNodes.find(rl);
+           it != p.isf(raster)->renderedNodes.end())
+          if(auto& meshes = it->second->geometry.meshes;
+             meshes && !meshes->meshes.empty())
+            for(const auto& aux : meshes->meshes[0].auxiliary_textures)
+              textures.push_back(aux.native_handle);
+      return textures;
+    };
     harness->requestedPhase.store(2);
-    p.render(6);
+    for(int frame = 0; frame < 6; ++frame)
+    {
+      p.render(1);
+      const void* a = freePrevious ? harness->freed : harness->texA;
+      const auto textures = published();
+      if(harness->texB && std::ranges::count(textures, harness->texB) > 0)
+      {
+        out.framesWithB++;
+        if(a && std::ranges::count(textures, a) > 0)
+          out.framesWithBoth++;
+      }
+    }
     out.appliedPhase = harness->appliedPhase.load();
     out.snap2 = harness->snap;
     out.texA = freePrevious ? harness->freed : harness->texA;
@@ -847,12 +910,7 @@ DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = fal
     }
     out.framesDiffer = img1.bytes != img2.bytes;
 
-    if(auto* rl = p.sink(sink)->renderer())
-      if(auto it = p.isf(raster)->renderedNodes.find(rl);
-         it != p.isf(raster)->renderedNodes.end())
-        if(auto& meshes = it->second->geometry.meshes; meshes && !meshes->meshes.empty())
-          for(const auto& aux : meshes->meshes[0].auxiliary_textures)
-            out.publishedAfterSwap.push_back(aux.native_handle);
+    out.publishedAfterSwap = published();
   });
   return out;
 }
@@ -1075,6 +1133,10 @@ TEST_CASE(
         == r.publishedAfterSwap.end());
   CHECK(std::find(r.publishedAfterSwap.begin(), r.publishedAfterSwap.end(), r.texB)
         != r.publishedAfterSwap.end());
+  // Not in the frames before its slot is swept either, nor under the names of
+  // the channels.
+  CHECK(r.framesWithB > 0);
+  CHECK(r.framesWithBoth == 0);
   INFO("phase2 q1=" << rgba(r.q1p2));
   CHECK(near(r.q1p2, kGreen, kTol));
 }
@@ -1442,6 +1504,46 @@ TEST_CASE(
   REQUIRE(r.valid2);
   INFO("phase2 mid=" << rgba(r.mid2));
   CHECK(int(r.mid2[0]) == 9);
+}
+
+// =============================================================================
+// Case 10b -- where an extension texture is placed (KHR_texture_transform,
+// TEXCOORD_1) reaches the shader, after the wrap modes in the same table; a
+// material without any placement has none.
+TEST_CASE(
+    "an extension texture's placement is published after the wrap modes",
+    "[gfx][scene][material]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  const auto plain = makeStaticMaterial(QColor(0, 0, 255, 255), 0xA31);
+  auto placed = std::make_shared<ossia::material_component>(
+      *makeStaticMaterial(QColor(0, 255, 0, 255), 0xA32));
+  placed->volume.thickness_texture = placed->base_color_texture;
+  auto& tr = placed->volume.thickness_texture;
+  tr.texcoord_set = 1;
+  tr.uv_transform.offset[0] = 0.25f;
+  tr.uv_transform.offset[1] = 0.5f;
+  tr.uv_transform.scale[0] = 2.f;
+  tr.uv_transform.scale[1] = 4.f;
+  tr.uv_transform.rotation = 0.75f;
+
+  const auto r = run_static_phases(api, kFsPlacementTable, {plain}, {plain, placed});
+  if(r.skipped)
+    SKIP(r.backend + ": " + r.skip_reason);
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+
+  INFO("backend=" << r.backend << " error=" << r.error);
+  REQUIRE(r.error.empty());
+  REQUIRE(r.valid1);
+  REQUIRE(r.valid2);
+  INFO("plain=" << rgba(r.mid1) << " placed=" << rgba(r.mid2));
+  CHECK(int(r.mid1[2]) == 255);
+  CHECK(int(r.mid2[0]) == 255);
+  CHECK(int(r.mid2[1]) == 255);
+  CHECK(int(r.mid2[2]) == 0);
 }
 
 // =============================================================================

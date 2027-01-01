@@ -19,6 +19,11 @@ namespace Process
 class ProcessModel;
 }
 
+#include <QPointF>
+
+#include <optional>
+#include <vector>
+
 #include <score_plugin_scenario_export.h>
 
 namespace Scenario
@@ -47,6 +52,15 @@ private:
   SavedBuses m_buses;
 
   Rack m_smallView;
+  FullRack m_fullView;
+
+  // Of the canvas of the nodes, which forgets them with its last node.
+  std::optional<QPointF> m_nodalCenter;
+  double m_nodalScale{1.};
+
+  //! The processes that came after it, to put it back in its place
+  std::vector<Id<Process::ProcessModel>> m_following;
+
   bool m_smallViewVisible{};
 };
 

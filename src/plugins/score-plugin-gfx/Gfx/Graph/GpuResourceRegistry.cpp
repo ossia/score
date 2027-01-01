@@ -2,12 +2,19 @@
 
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/RhiClearBuffer.hpp>
+#include <Gfx/Graph/RhiComputeBarrier.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>  // MaterialGPU layout
+#include <Gfx/Graph/Utils.hpp>
 
 #include <score/tools/Debug.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QDebug>
 #include <QImage>
+
+#include <algorithm>
+#include <limits>
 
 namespace score::gfx
 {
@@ -61,6 +68,11 @@ constexpr ArenaConfig kArenaConfigs[(std::size_t)GpuResourceRegistry::Arena::Cou
          "GpuResourceRegistry::env"},
 };
 
+// Of the vertex streams, and of each range of the index stream.
+constexpr uint32_t kMaxMeshAllocations = 128u * 1024u;
+
+// Frames before a size of the index stream that failed is tried again.
+constexpr uint32_t kIndexRetryFrames = 300u;
 } // namespace
 
 GpuResourceRegistry::~GpuResourceRegistry()
@@ -203,7 +215,7 @@ void GpuResourceRegistry::init(QRhi& rhi, QRhiResourceUpdateBatch& batch)
   if(vertSlotCap > 0)
   {
     m_vertexAllocator = std::make_unique<OffsetAllocator::Allocator>(
-        vertSlotCap, 128u * 1024u);
+        vertSlotCap, kMaxMeshAllocations);
   }
 
   const auto& idxStream = m_meshStreams[(std::size_t)MeshStream::Indices];
@@ -212,10 +224,22 @@ void GpuResourceRegistry::init(QRhi& rhi, QRhiResourceUpdateBatch& batch)
             / kMeshStride[(std::size_t)MeshStream::Indices]
       : 0u;
   if(m_indexSlotsCapacity > 0)
-  {
-    m_indexAllocator = std::make_unique<OffsetAllocator::Allocator>(
-        m_indexSlotsCapacity, 128u * 1024u);
-  }
+    m_indexRanges.push_back(
+        {std::make_unique<OffsetAllocator::Allocator>(
+             m_indexSlotsCapacity, kMaxMeshAllocations),
+         0u});
+
+  // Shaders bind the whole stream as a storage buffer, and the copies count
+  // their bytes in an int.
+  int64_t limit = std::min<int64_t>(
+      storageBufferSizeLimit(rhi), std::numeric_limits<int>::max());
+  if(const auto cap = qEnvironmentVariable("SCORE_GFX_MAX_STORAGE_BUFFER_SIZE").toLongLong();
+     cap > 0)
+    limit = std::min<int64_t>(limit, cap);
+  m_indexSlotsLimit = std::max(
+      m_indexSlotsCapacity,
+      uint32_t(limit / kMeshStride[(std::size_t)MeshStream::Indices]));
+  m_warnedIndexLimit = false;
 
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
@@ -305,6 +329,10 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
   // Mesh arena teardown. Route through releaseBuffer (same invariant
   // as the component arenas) so downstream MeshBuffers that still
   // reference one of our slab offsets don't hit use-after-free.
+  for(const auto& g : m_indexGrowths)
+    renderer.releaseBuffer(g.from);
+  for(const auto& r : m_replacedIndexBuffers)
+    renderer.releaseBuffer(r.buffer);
   for(auto& s : m_meshStreams)
   {
     if(s.buffer)
@@ -315,7 +343,7 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
     s.capacity_bytes = 0;
   }
   m_vertexAllocator.reset();
-  m_indexAllocator.reset();
+  clearIndexStream();
   m_vertexSlotsCapacity = 0;
   m_indexSlotsCapacity = 0;
   m_vertexSlotsUsed = 0;
@@ -375,6 +403,10 @@ void GpuResourceRegistry::destroyOwned()
     ch.dynamicSlotLastUse.clear();
     ch.dynamicSlotCounter = 0;
   }
+  for(const auto& g : m_indexGrowths)
+    delete g.from;
+  for(const auto& r : m_replacedIndexBuffers)
+    delete r.buffer;
   for(auto& s : m_meshStreams)
   {
     delete s.buffer;
@@ -382,7 +414,7 @@ void GpuResourceRegistry::destroyOwned()
     s.capacity_bytes = 0;
   }
   m_vertexAllocator.reset();
-  m_indexAllocator.reset();
+  clearIndexStream();
   m_vertexSlotsCapacity = 0;
   m_indexSlotsCapacity = 0;
   m_vertexSlotsUsed = 0;
@@ -446,7 +478,7 @@ void GpuResourceRegistry::destroy()
     s.capacity_bytes = 0;
   }
   m_vertexAllocator.reset();
-  m_indexAllocator.reset();
+  clearIndexStream();
   m_vertexSlotsCapacity = 0;
   m_indexSlotsCapacity = 0;
   m_vertexSlotsUsed = 0;
@@ -747,6 +779,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
 {
   if(stable_id == 0)
     return nullptr;  // caller without stable_id — skip slab caching
+  followFrameCounter(current_frame);
 
   // Fast path: existing slab, same counts.
   auto it = m_meshSlabs.find(stable_id);
@@ -777,13 +810,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
       if(m_vertexSlotsUsed >= sz)
         m_vertexSlotsUsed -= sz;
     }
-    if(m_indexAllocator
-       && slab.index_slot.metadata != OffsetAllocator::Allocation::NO_SPACE)
-    {
-      const auto sz = m_indexAllocator->allocationSize(slab.index_slot);
-      if(m_indexSlotsUsed >= sz)
-        m_indexSlotsUsed -= sz;
-    }
+    releasedIndices(slab.index_slot);
     PendingRelease pr;
     pr.stable_id = stable_id;
     pr.released_frame = current_frame;
@@ -800,7 +827,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
   // scene. Same grace=2 invariant sweepMeshSlabs uses.
   drainExpiredPendingReleases(current_frame, /*grace=*/2u);
 
-  if(!m_vertexAllocator || !m_indexAllocator)
+  if(!m_vertexAllocator || m_indexRanges.empty())
     return nullptr;
 
   // Fresh allocation. ONE vertex slot (in vertex units) shared by
@@ -829,15 +856,9 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
 
   if(index_count > 0)
   {
-    slab.index_slot = m_indexAllocator->allocate(index_count);
+    slab.index_slot = allocateIndices(index_count);
     if(slab.index_slot.offset == OffsetAllocator::Allocation::NO_SPACE)
     {
-      qWarning() << "GpuResourceRegistry::acquireMeshSlab: index pool "
-                    "exhausted (requested"
-                 << index_count << "indices; free"
-                 << m_indexAllocator->storageReport().totalFreeSpace
-                 << "index slots). Skipping mesh stable_id="
-                 << qulonglong(stable_id);
       // Roll back the vertex allocation we just made.
       if(vertex_count > 0
          && slab.vertex_slot.metadata != OffsetAllocator::Allocation::NO_SPACE)
@@ -855,6 +876,173 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
   return ok ? &inserted_it->second : nullptr;
 }
 
+OffsetAllocator::Allocation GpuResourceRegistry::allocateIndices(uint32_t count) noexcept
+{
+  const auto fromRanges = [&]() -> OffsetAllocator::Allocation {
+    for(auto& range : m_indexRanges)
+    {
+      auto slot = range.allocator->allocate(count);
+      if(slot.offset != OffsetAllocator::Allocation::NO_SPACE)
+      {
+        slot.offset += range.first;
+        return slot;
+      }
+    }
+    return {};
+  };
+
+  auto slot = fromRanges();
+  if(slot.offset == OffsetAllocator::Allocation::NO_SPACE && growIndexStream(count))
+    slot = fromRanges();
+  return slot;
+}
+
+bool GpuResourceRegistry::growIndexStream(uint32_t count) noexcept
+{
+  auto& stream = m_meshStreams[(std::size_t)MeshStream::Indices];
+  constexpr uint32_t stride = kMeshStride[(std::size_t)MeshStream::Indices];
+  const uint64_t capacity = m_indexSlotsCapacity;
+  // The allocator looks for room in size classes an eighth apart: a range is
+  // sure to have it for a mesh with that much to spare.
+  const uint64_t needed = uint64_t(count) + count / 8u + 8u;
+  const uint64_t least = capacity + needed;
+
+  const auto refuse = [&](const char* why) {
+    if(!m_warnedIndexLimit)
+    {
+      m_warnedIndexLimit = true;
+      qWarning() << "GpuResourceRegistry: no room for the" << count
+                 << "indices of a mesh, which is not drawn, nor are the next ones"
+                    " that do not fit:"
+                 << why << "(" << m_indexSlotsUsed << "indices in use of"
+                 << m_indexSlotsCapacity << ")";
+    }
+    return false;
+  };
+  if(!m_rhi || least > m_indexSlotsLimit)
+    return refuse("the index buffer is as large as this device allows");
+
+  // What failed is not tried again for each mesh of each rebuild, but later:
+  // memory comes back.
+  if(m_lastMeshFrame >= m_indexRetryFrame)
+    m_indexSlotsFailed = 0xFFFFFFFFu;
+  if(least >= m_indexSlotsFailed)
+    return refuse("a larger index buffer could not be allocated");
+
+  const auto allocate = [&](uint64_t slots) -> QRhiBuffer* {
+    const quint64 bytes = slots * stride;
+    // For the tests: more fails.
+    const auto most
+        = qEnvironmentVariable("SCORE_GFX_MESH_ARENA_MAX_BYTES").toULongLong();
+    if(most > 0 && bytes > most)
+      return nullptr;
+    auto* buf = m_rhi->newBuffer(QRhiBuffer::Static, stream.usage, quint32(bytes));
+    buf->setName(stream.buffer->name());
+    if(buf->create())
+      return buf;
+    delete buf;
+    return nullptr;
+  };
+
+  uint64_t slots = std::min<uint64_t>(
+      {capacity + std::max(capacity, needed), m_indexSlotsLimit,
+       m_indexSlotsFailed - 1u});
+  QRhiBuffer* larger{};
+  while(!(larger = allocate(slots)))
+  {
+    m_indexSlotsFailed = uint32_t(slots);
+    m_indexRetryFrame = m_lastMeshFrame + kIndexRetryFrames;
+    if(slots == least)
+      return refuse("a larger index buffer could not be allocated");
+    // Less than hoped for, down to what this mesh takes.
+    slots = std::max(least, capacity + (slots - capacity) / 2u);
+  }
+
+  m_indexRanges.push_back(
+      {std::make_unique<OffsetAllocator::Allocator>(
+           uint32_t(slots - capacity), kMaxMeshAllocations),
+       m_indexSlotsCapacity});
+  m_indexGrowths.push_back(
+      {.from = stream.buffer, .to = larger, .bytes = stream.capacity_bytes});
+  stream.buffer = larger;
+  stream.capacity_bytes = uint32_t(slots * stride);
+  m_indexSlotsCapacity = uint32_t(slots);
+  return true;
+}
+
+void GpuResourceRegistry::recordIndexStreamGrowth(
+    RenderList& renderer, QRhiCommandBuffer& cb)
+{
+  // releaseBuffer() takes a buffer away from the meshes that borrow it. The
+  // preprocessors that ran before the one that needed a larger buffer have
+  // published this one for the present frame, and publish the next one in the
+  // frame after: it is given up once that is over.
+  ossia::remove_erase_if(m_replacedIndexBuffers, [&](const ReplacedIndexBuffer& r) {
+    // Below: another render list, which counts from 0.
+    const bool unused = renderer.frame >= r.frame + 2 || renderer.frame < r.frame;
+    if(unused)
+      renderer.releaseBuffer(r.buffer);
+    return unused;
+  });
+
+  if(m_indexGrowths.empty())
+    return;
+  cb.beginExternal();
+  // Oldest first, each with its barriers: a buffer is read once it has
+  // received the one before it.
+  for(const auto& g : m_indexGrowths)
+    copyBuffer(*renderer.state.rhi, cb, g.from, g.to, int(g.bytes));
+  cb.endExternal();
+  for(const auto& g : m_indexGrowths)
+  {
+    m_replacedIndexBuffers.push_back({.buffer = g.from, .frame = renderer.frame});
+  }
+  m_indexGrowths.clear();
+}
+
+GpuResourceRegistry::IndexRange*
+GpuResourceRegistry::indexRangeOf(const OffsetAllocator::Allocation& slot) noexcept
+{
+  if(slot.metadata == OffsetAllocator::Allocation::NO_SPACE)
+    return nullptr;
+  for(auto it = m_indexRanges.rbegin(); it != m_indexRanges.rend(); ++it)
+    if(slot.offset >= it->first)
+      return &*it;
+  return nullptr;
+}
+
+void GpuResourceRegistry::freeIndices(const OffsetAllocator::Allocation& slot) noexcept
+{
+  // The allocator goes by the metadata only.
+  if(auto* range = indexRangeOf(slot))
+    range->allocator->free(slot);
+}
+
+void GpuResourceRegistry::releasedIndices(
+    const OffsetAllocator::Allocation& slot) noexcept
+{
+  if(const auto* range = indexRangeOf(slot))
+    m_indexSlotsUsed
+        -= std::min(m_indexSlotsUsed, range->allocator->allocationSize(slot));
+}
+
+uint32_t GpuResourceRegistry::freeIndexSlots() const noexcept
+{
+  uint32_t free = 0;
+  for(const auto& range : m_indexRanges)
+    free += range.allocator->storageReport().totalFreeSpace;
+  return free;
+}
+
+void GpuResourceRegistry::clearIndexStream() noexcept
+{
+  m_indexRanges.clear();
+  m_indexGrowths.clear();
+  m_replacedIndexBuffers.clear();
+  m_indexSlotsLimit = 0;
+  m_indexSlotsFailed = 0xFFFFFFFFu;
+}
+
 void GpuResourceRegistry::markMeshSlabSeen(
     uint64_t stable_id, uint32_t current_frame) noexcept
 {
@@ -863,9 +1051,24 @@ void GpuResourceRegistry::markMeshSlabSeen(
     it->second.last_seen_frame = current_frame;
 }
 
+void GpuResourceRegistry::followFrameCounter(uint32_t current_frame) noexcept
+{
+  if(current_frame < m_lastMeshFrame)
+  {
+    for(auto& pr : m_pendingReleases)
+      pr.released_frame = std::min(pr.released_frame, current_frame);
+    for(auto& [id, slab] : m_meshSlabs)
+      slab.last_seen_frame = std::min(slab.last_seen_frame, current_frame);
+  }
+  m_lastMeshFrame = current_frame;
+  m_indexRetryFrame = std::min(m_indexRetryFrame, current_frame + kIndexRetryFrames);
+}
+
 void GpuResourceRegistry::drainExpiredPendingReleases(
     uint32_t current_frame, uint32_t grace) noexcept
 {
+  followFrameCounter(current_frame);
+
   // Process the grace queue: any release submitted at least `grace`
   // frames ago is safe to actually free from the OffsetAllocator now.
   // The *Used trackers are NOT decremented here — the enqueue site
@@ -882,11 +1085,7 @@ void GpuResourceRegistry::drainExpiredPendingReleases(
       {
         m_vertexAllocator->free(it->vertex_slot);
       }
-      if(m_indexAllocator
-         && it->index_slot.metadata != OffsetAllocator::Allocation::NO_SPACE)
-      {
-        m_indexAllocator->free(it->index_slot);
-      }
+      freeIndices(it->index_slot);
       it = m_pendingReleases.erase(it);
     }
     else
@@ -894,6 +1093,16 @@ void GpuResourceRegistry::drainExpiredPendingReleases(
       ++it;
     }
   }
+}
+
+bool GpuResourceRegistry::expectsMeshRoom(uint32_t current_frame) const noexcept
+{
+  if(!m_pendingReleases.empty())
+    return true;
+  for(const auto& [id, slab] : m_meshSlabs)
+    if(slab.last_seen_frame < current_frame)
+      return true;
+  return false;
 }
 
 void GpuResourceRegistry::sweepMeshSlabs(
@@ -905,6 +1114,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
   // before binding the dynamic slots, which is exactly the ordering
   // sweepStaleDynamicTextureSlots() requires to avoid clearing live slots.
   sweepStaleDynamicTextureSlots();
+  followFrameCounter(current_frame);
 
   // Two phases: move slabs past their grace into m_pendingReleases carrying
   // their vertex and index Allocations, then free the already-pending releases
@@ -932,14 +1142,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
             = m_vertexAllocator->allocationSize(it->second.vertex_slot);
         if(m_vertexSlotsUsed >= sz) m_vertexSlotsUsed -= sz;
       }
-      if(m_indexAllocator
-         && it->second.index_slot.metadata
-                != OffsetAllocator::Allocation::NO_SPACE)
-      {
-        const auto sz
-            = m_indexAllocator->allocationSize(it->second.index_slot);
-        if(m_indexSlotsUsed >= sz) m_indexSlotsUsed -= sz;
-      }
+      releasedIndices(it->second.index_slot);
       PendingRelease pr;
       pr.stable_id = it->first;
       pr.released_frame = current_frame;
@@ -960,6 +1163,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
 void GpuResourceRegistry::releaseMeshSlab(
     uint64_t stable_id, uint32_t current_frame) noexcept
 {
+  followFrameCounter(current_frame);
   auto it = m_meshSlabs.find(stable_id);
   if(it == m_meshSlabs.end())
     return;
@@ -979,14 +1183,7 @@ void GpuResourceRegistry::releaseMeshSlab(
         = m_vertexAllocator->allocationSize(it->second.vertex_slot);
     if(m_vertexSlotsUsed >= sz) m_vertexSlotsUsed -= sz;
   }
-  if(m_indexAllocator
-     && it->second.index_slot.metadata
-            != OffsetAllocator::Allocation::NO_SPACE)
-  {
-    const auto sz
-        = m_indexAllocator->allocationSize(it->second.index_slot);
-    if(m_indexSlotsUsed >= sz) m_indexSlotsUsed -= sz;
-  }
+  releasedIndices(it->second.index_slot);
   PendingRelease pr;
   pr.stable_id = stable_id;
   pr.released_frame = current_frame;
@@ -1013,6 +1210,11 @@ uint32_t GpuResourceRegistry::meshSlabOffsetBytes(
 QRhiBuffer* GpuResourceRegistry::meshStreamBuffer(MeshStream s) const noexcept
 {
   return m_meshStreams[(std::size_t)s].buffer;
+}
+
+uint32_t GpuResourceRegistry::meshStreamCapacityBytes(MeshStream s) const noexcept
+{
+  return m_meshStreams[(std::size_t)s].capacity_bytes;
 }
 
 void GpuResourceRegistry::uploadMeshStream(
@@ -1044,17 +1246,32 @@ void GpuResourceRegistry::uploadMeshStream(
                << stream.capacity_bytes << "(stream" << (int)s << ")";
     return;
   }
+  // A buffer that is still to be copied into the present one overwrites what
+  // was uploaded there: the upload goes through it.
+  QRhiBuffer* buffer = stream.buffer;
+  if(s == MeshStream::Indices)
+  {
+    const auto growth
+        = ossia::find_if(m_indexGrowths, [end = offset + size](const IndexGrowth& g) {
+            return end <= g.bytes;
+          });
+    if(growth != m_indexGrowths.end())
+      buffer = growth->from;
+  }
+
   if(m_meshUploadBatchDepth == 0)
   {
-    res.uploadStaticBuffer(stream.buffer, offset, size, data);
+    res.uploadStaticBuffer(buffer, offset, size, data);
     return;
   }
 
   auto& pending = m_pendingMeshUploads[(std::size_t)s];
-  if(pending.batch != &res || pending.offset + pending.bytes.size() != offset)
+  if(pending.batch != &res || pending.buffer != buffer
+     || pending.offset + pending.bytes.size() != offset)
   {
     flushMeshUpload(s);
     pending.batch = &res;
+    pending.buffer = buffer;
     pending.offset = offset;
   }
   const auto* bytes = static_cast<const std::byte*>(data);
@@ -1068,10 +1285,11 @@ void GpuResourceRegistry::flushMeshUpload(MeshStream s) noexcept
   {
     // uploadStaticBuffer copies the bytes, so the run can be reused at once.
     pending.batch->uploadStaticBuffer(
-        m_meshStreams[(std::size_t)s].buffer, pending.offset,
-        (quint32)pending.bytes.size(), pending.bytes.data());
+        pending.buffer, pending.offset, (quint32)pending.bytes.size(),
+        pending.bytes.data());
   }
   pending.batch = nullptr;
+  pending.buffer = nullptr;
   pending.bytes.clear();
 }
 
@@ -1091,11 +1309,7 @@ uint32_t GpuResourceRegistry::meshStreamUsedBytes(MeshStream s) const noexcept
 uint32_t GpuResourceRegistry::meshStreamFreeBytes(MeshStream s) const noexcept
 {
   if(s == MeshStream::Indices)
-  {
-    if(!m_indexAllocator) return 0u;
-    return m_indexAllocator->storageReport().totalFreeSpace
-        * kMeshStride[(std::size_t)MeshStream::Indices];
-  }
+    return freeIndexSlots() * kMeshStride[(std::size_t)MeshStream::Indices];
   if(!m_vertexAllocator) return 0u;
   return m_vertexAllocator->storageReport().totalFreeSpace
       * kMeshStride[(std::size_t)s];

@@ -21,8 +21,7 @@ public:
 
   void set_script(const isf::descriptor& isf, const QString& vert, const QString& frag)
   {
-    exec_context->ui->unregister_node(id);
-    id = score::gfx::invalid_node_index;
+    const int32_t previous = std::exchange(id, score::gfx::invalid_node_index);
 
     for(int i = 0, n = std::ssize(controls); i < n; i++)
     {
@@ -58,7 +57,10 @@ public:
       }
       n->process(std::move(msg)); // note: node_id is incorrect at that point, it's ok
     }
+    // In the place of the one it replaces.
     id = exec_context->ui->register_node(std::move(n));
+    exec_context->ui->place_node(id, previous);
+    exec_context->ui->unregister_node(previous);
   }
 
   filter_node(
@@ -72,8 +74,7 @@ public:
 
   void set_script(const isf::descriptor& isf, const QString& compute)
   {
-    exec_context->ui->unregister_node(id);
-    id = score::gfx::invalid_node_index;
+    const int32_t previous = std::exchange(id, score::gfx::invalid_node_index);
 
     for(int i = 0, n = std::ssize(controls); i < n; i++)
     {
@@ -109,7 +110,10 @@ public:
       }
       n->process(std::move(msg)); // note: node_id is incorrect at that point, it's ok
     }
+    // In the place of the one it replaces.
     id = exec_context->ui->register_node(std::move(n));
+    exec_context->ui->place_node(id, previous);
+    exec_context->ui->unregister_node(previous);
   }
 
   ~filter_node() { exec_context->ui->unregister_node(id); }

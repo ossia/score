@@ -1301,12 +1301,30 @@ void GpuNode::process(score::gfx::Message&& msg)
 
 gpu_exec_node::gpu_exec_node(Gfx::GfxExecutionAction& ctx)
     : gfx_exec_node{ctx}
+    , m_placeholder{ctx.ui->register_node(std::make_unique<score::gfx::NodeModel>())}
 {
 }
 
 gpu_exec_node::~gpu_exec_node()
 {
   exec_context->ui->unregister_node(id);
+  exec_context->ui->unregister_node(m_placeholder);
+}
+
+int32_t gpu_exec_node::placeId() const noexcept
+{
+  return id != score::gfx::invalid_node_index ? id : m_placeholder;
+}
+
+void gpu_exec_node::leavePlace()
+{
+  if(id == score::gfx::invalid_node_index)
+    return;
+  m_placeholder
+      = exec_context->ui->register_node(std::make_unique<score::gfx::NodeModel>());
+  exec_context->ui->place_node(m_placeholder, id);
+  exec_context->ui->unregister_node(id);
+  id = score::gfx::invalid_node_index;
 }
 
 std::string gpu_exec_node::label() const noexcept
@@ -1333,8 +1351,7 @@ void gpu_exec_node::run(
 
 void gpu_exec_node::removeScript()
 {
-  exec_context->ui->unregister_node(id);
-  id = score::gfx::invalid_node_index;
+  leavePlace();
   controls.clear();
   m_valueMessages.reset();
 }
@@ -1347,8 +1364,7 @@ std::unique_ptr<score::gfx::Node> gpu_exec_node::prepareScript(
   // process. Building the GpuNode (a QObject) here is fine as long as it only
   // reads the exec node's own ports; it is wired to the process on the UI
   // thread, in attachAndRegister.
-  exec_context->ui->unregister_node(id);
-  id = score::gfx::invalid_node_index;
+  leavePlace();
   m_valueMessages = std::make_shared<GpuValueQueue>();
 
   auto n = std::make_unique<JS::GpuNode>(
@@ -1383,10 +1399,15 @@ std::unique_ptr<score::gfx::Node> gpu_exec_node::prepareScript(
 
 void gpu_exec_node::adoptId(int32_t new_id, int expected_script_index)
 {
-  if(script_index == expected_script_index)
-    id = new_id;
-  else
+  if(script_index != expected_script_index)
+  {
     exec_context->ui->unregister_node(new_id);
+    return;
+  }
+  exec_context->ui->place_node(new_id, m_placeholder);
+  exec_context->ui->unregister_node(m_placeholder);
+  m_placeholder = score::gfx::invalid_node_index;
+  id = new_id;
 }
 
 int32_t gpu_exec_node::attachAndRegister(

@@ -2,6 +2,7 @@
 // follow the inputs they read. The simple renderer took only a literal pair
 // and allocated at the render size otherwise (shader board F13), like the
 // raw raster renderer before it (GfxRasterOutputSizeExpression.cpp).
+#include "../unit/AllocCounter.hpp"
 #include "IsfTestCommon.hpp"
 
 #include <Gfx/Graph/ISFNode.hpp>
@@ -155,4 +156,63 @@ TEST_CASE(
   INFO("compilations after 3 frames " << afterFew << ", after 33 " << afterMany);
   CHECK(afterMany == afterFew);
   CHECK(resized == QSize(48, 24));
+}
+
+// The size of every pass sized by an expression is computed in every frame:
+// nothing is allocated for it once the expression is compiled.
+TEST_CASE(
+    "a size expression is evaluated without an allocation",
+    "[gfx][isf][outputs][perf]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = dir.filePath("sized.fs");
+  {
+    QFile f(fs);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(R"(/*{
+  "ISFVSN": "2.0",
+  "INPUTS": [
+    { "NAME": "an_image_with_a_long_name", "TYPE": "image" },
+    { "NAME": "a_control_with_a_long_name", "TYPE": "float", "DEFAULT": 2.0 },
+    { "NAME": "size", "TYPE": "long", "DEFAULT": 32, "MIN": 2, "MAX": 512 }
+  ],
+  "PASSES": [
+    { "TARGET": "small", "WIDTH": "$WIDTH_an_image_with_a_long_name / $a_control_with_a_long_name", "HEIGHT": "$size" },
+    { }
+  ]
+}*/
+void main() { gl_FragColor = vec4(1.0); }
+)");
+  }
+
+  std::string err;
+  QSize first, last, resized;
+  int allocations = -1;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int node = p.addIsf(fs);
+    if(node < 0)
+    {
+      err = "build failed: " + p.error();
+      return;
+    }
+    auto& isf = *p.isf(node);
+    const auto& pass = isf.descriptor().passes.at(0);
+    first = isf.computeTextureSize(pass, {64, 48});
+    {
+      alloc_counter::scope scope;
+      for(int i = 0; i < 100; i++)
+        last = isf.computeTextureSize(pass, {64, 48});
+      allocations = scope.allocations();
+    }
+    setControl(isf, nth_control_input(isf, 1), ossia::value{100});
+    resized = isf.computeTextureSize(pass, {128, 48});
+  });
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+  CHECK(first == QSize(32, 32));
+  CHECK(last == first);
+  CHECK(allocations == 0);
+  CHECK(resized == QSize(64, 100));
 }

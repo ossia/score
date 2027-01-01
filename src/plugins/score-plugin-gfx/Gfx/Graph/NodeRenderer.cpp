@@ -10,6 +10,7 @@
 #include <QQuaternion>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash.hpp>
 
 namespace
 {
@@ -30,6 +31,43 @@ inline void drawWithPlan(
     }
   }
   mesh.draw(bufs, cb);
+}
+
+struct GeometryBuffers
+{
+  uint64_t identity{};
+  bool cpuDirty{};
+};
+
+// Which GPU buffers the meshes of a geometry are in and how many elements they
+// draw of them, and whether bytes that it carries on the CPU are marked as
+// changed.
+GeometryBuffers geometryBuffers(const ossia::geometry_spec& spec) noexcept
+{
+  GeometryBuffers ret;
+  if(!spec.meshes)
+    return ret;
+  ossia::hash_combine(ret.identity, uint64_t(spec.meshes->dirty_index));
+  for(const auto& mesh : spec.meshes->meshes)
+  {
+    ossia::hash_combine(ret.identity, uint64_t(mesh.vertices));
+    ossia::hash_combine(ret.identity, uint64_t(mesh.indices));
+    ossia::hash_combine(ret.identity, uint64_t(mesh.instances));
+    for(const auto& buf : mesh.buffers)
+    {
+      if(const auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&buf.data))
+      {
+        ossia::hash_combine(ret.identity, uint64_t(uintptr_t(gpu->handle)));
+        ossia::hash_combine(ret.identity, uint64_t(gpu->byte_size));
+        ossia::hash_combine(ret.identity, uint64_t(buf.active_element_count));
+      }
+      else
+      {
+        ret.cpuDirty |= buf.dirty;
+      }
+    }
+  }
+  return ret;
 }
 }
 
@@ -86,29 +124,35 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   if(port < 0)
     return;
 
-  const void* source_key = edge.source;
+  forgetSource(port, edge.source);
+}
+
+void NodeRenderer::forgetSource(int32_t port, const void* source_key)
+{
   const PortSourceKey key{port, source_key};
 
   m_portGeometries.erase(key);
   m_portScenes.erase(key);
+  m_portExtracted.erase(key);
   m_wrapCache.erase(key);
 
-  // Also drop the legacy nullptr-keyed slot in case this edge was the sole
+  // Also drop the legacy nullptr-keyed slot in case this source was the sole
   // contributor via the 2-arg process() path.
   const PortSourceKey legacyKey{port, nullptr};
   m_portGeometries.erase(legacyKey);
   m_portScenes.erase(legacyKey);
+  m_portExtracted.erase(legacyKey);
   m_wrapCache.erase(legacyKey);
 
   // Force rebuildMergedScene to recompute from scratch next time.
   m_mergeCacheInputs.clear();
   m_mergeCacheOutput = {};
 
-  // The single `geometry` field still points at what the removed producer
-  // published last: its GPU buffers, which a live graph edit frees right
-  // after this (outside a frame). Fall back to another producer on the same
-  // port, or to nothing, and let the next update rebuild against that.
-  if(edge.sink->type == Types::Geometry)
+  // The single `geometry` field still points at what the source published
+  // last: its GPU buffers, which a live graph edit frees right after this
+  // (outside a frame). Fall back to another producer on the same port, or to
+  // nothing, and let the next update rebuild against that.
+  if(node.input[port]->type == Types::Geometry)
   {
     ossia::geometry_spec next{};
     for(const auto& [k, g] : m_portGeometries)
@@ -125,22 +169,20 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
       geometryChanged = true;
     }
   }
-  // Same for the single `scene` field, read by single-scene-input nodes
-  // (oscr scene_inputs_storage, e.g. Threedim::Instancer).
-  else if(edge.sink->type == Types::Scene)
-  {
-    ossia::scene_spec next{};
-    for(const auto& [k, sc] : m_portScenes)
-    {
-      if(k.first == port)
-      {
-        next = sc;
-        break;
-      }
-    }
-    this->scene = std::move(next);
-    sceneChanged = true;
-  }
+
+  // Same for the `scene` field, read by single-scene-input nodes (oscr
+  // scene_inputs_storage, e.g. Threedim::Instancer), whatever the type of the
+  // port: the inlets of those are Types::Geometry, which carries both. What
+  // remains is merged, as when a producer publishes.
+  sceneChanged = true;
+  rebuildMergedScene();
+}
+
+void NodeRenderer::withdrawScene(int32_t port, const void* source_key)
+{
+  const auto it = m_portScenes.find(PortSourceKey{port, source_key});
+  if(it != m_portScenes.end() && it->second.state)
+    forgetSource(port, source_key);
 }
 
 bool NodeRenderer::hasOutputPassForEdge(Edge& edge) const { return false; }
@@ -677,6 +719,29 @@ void NodeRenderer::rebuildMergedScene()
   m_mergeCacheOutput = this->scene;
 }
 
+auto NodeRenderer::mergedSceneInputs() const
+    -> ossia::small_vector<const ossia::scene_spec*, 4>
+{
+  ossia::small_vector<const ossia::scene_spec*, 4> inputs;
+  if(!this->scene.state || this->scene.state != m_mergeCacheOutput.state)
+    return inputs;
+
+  for(const auto* kv : portScenesInEdgeOrder())
+  {
+    const auto& s = kv->second;
+    if(!s.state)
+      continue;
+    const std::size_t i = inputs.size();
+    if(i >= m_mergeCacheInputs.size()
+       || m_mergeCacheInputs[i] != MergeCacheKey{s.state.get(), s.state->version})
+      return {};
+    inputs.push_back(&s);
+  }
+  if(inputs.size() != m_mergeCacheInputs.size())
+    inputs.clear();
+  return inputs;
+}
+
 void NodeRenderer::process(int32_t port, const ossia::geometry_spec& v)
 {
   process(port, v, nullptr);
@@ -693,26 +758,34 @@ void NodeRenderer::process(
 
   // Backward compat: keep the single geometry field updated
   // (used by GenericNodeRenderer, RenderedRawRasterPipelineNode, etc.)
-  if(this->geometry != v)
+  // A producer may keep its mesh_list and swap buffer handles in place,
+  // flagging them dirty (the CSF fast path does).
+  bool buffersDirty = false;
+  if(v.meshes)
   {
-    this->geometry = v;
-    geometryChanged = true;
-  }
-  else if(this->geometry.meshes)
-  {
-    for(auto& mesh : this->geometry.meshes->meshes)
+    for(auto& mesh : v.meshes->meshes)
     {
       for(auto& buf : mesh.buffers)
       {
         if(buf.dirty)
         {
-          geometryChanged = true;
+          buffersDirty = true;
           break;
         }
       }
-      if(geometryChanged)
+      if(buffersDirty)
         break;
     }
+  }
+
+  if(this->geometry != v)
+  {
+    this->geometry = v;
+    geometryChanged = true;
+  }
+  else if(buffersDirty)
+  {
+    geometryChanged = true;
   }
 
   // Auto-wrap into scene for scene-aware renderers. The wrap is cached
@@ -721,13 +794,26 @@ void NodeRenderer::process(
   // frame even when nothing changed) the wrapper's scene_state shared_ptr
   // stays stable across frames, which is what the merge memoization
   // relies on.
+  // Dirty buffers mean that the handles or the bytes under the same spec may
+  // have changed: scene consumers cache their inputs by state and version, so
+  // they must get a new state, or they would keep reading the released
+  // buffers. A producer may leave its marks on for as long as it publishes the
+  // mesh_list, though (the Scene Preprocessor): GPU buffers that are the same
+  // ones as in the last wrapper do not make a new one. What is written into
+  // them is followed through the buffer itself.
   auto& cache_entry = m_wrapCache[key];
-  if(cache_entry.first != v || !cache_entry.second.state)
+  bool wrap = cache_entry.geometry != v || !cache_entry.scene.state;
+  if(wrap || buffersDirty)
   {
-    cache_entry.first = v;
-    cache_entry.second = ossia::wrap_geometry_as_scene(v);
+    const auto [buffers, cpuDirty] = geometryBuffers(v);
+    if(wrap || cpuDirty || buffers != cache_entry.buffers)
+    {
+      cache_entry.geometry = v;
+      cache_entry.scene = ossia::wrap_geometry_as_scene(v);
+      cache_entry.buffers = buffers;
+    }
   }
-  m_portScenes[key] = cache_entry.second;
+  m_portScenes[key] = cache_entry.scene;
   sceneChanged = true;
   rebuildMergedScene();
 }
@@ -747,7 +833,27 @@ void NodeRenderer::process(
 
   // For backward compatibility: extract the first geometry from the scene
   // so that renderers that only understand geometry_spec still work.
-  auto geom = ossia::extract_first_geometry(v);
+  // Producers publish every frame; the walk is O(nodes), and finds nothing
+  // in a scene whose meshes are all instanced, so only redo it when the
+  // state or its version changed. Holding the state keeps its address from
+  // being reused by a different scene.
+  ossia::geometry_spec geom;
+  auto& seen = m_portExtracted[key];
+  if(v.state && seen.state == v.state && seen.version == v.state->version)
+  {
+    if(auto it = m_portGeometries.find(key); it != m_portGeometries.end())
+      geom = it->second;
+  }
+  else
+  {
+    geom = ossia::extract_first_geometry(v);
+    seen.state = v.state;
+    seen.version = v.state ? v.state->version : 0;
+    // A scene that no longer holds a mesh must not hand its previous one back
+    // on the next cache hit.
+    if(!geom)
+      m_portGeometries.erase(key);
+  }
   if(geom)
   {
     m_portGeometries[key] = geom;

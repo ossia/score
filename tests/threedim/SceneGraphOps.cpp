@@ -8,6 +8,8 @@
 // paths are never entered -- the same property test_threedim_camera_release
 // relies on.
 
+#include <Gfx/Graph/SceneGPUState.hpp>
+
 #include <Threedim/CameraSwitch.hpp>
 #include <Threedim/ConfigurePrimitive.hpp>
 #include <Threedim/SceneDuplicator.hpp>
@@ -675,6 +677,34 @@ TEST_CASE("SceneDuplicator emits N clone roots sharing the prototype",
   // Original untouched.
   CHECK(n.inputs.scene_in.scene.state->roots->size() == 1);
   CHECK((*n.inputs.scene_in.scene.state->roots)[0].get() == proto.get());
+}
+
+TEST_CASE("Every copy of a SceneDuplicator has its instanced meshes",
+          "[threedim][scene][duplicator][instancing]")
+{
+  // What the glTF loader makes of a node with EXT_mesh_gpu_instancing.
+  auto group = std::make_shared<ossia::instance_component>();
+  group->prototype = std::make_shared<ossia::mesh_component>();
+  group->instance_count = 2;
+
+  Threedim::SceneDuplicator n;
+  n.inputs.scene_in.scene.state = make_state({make_node(
+      "Trees", 1, {trs(0.f, 1.f, 0.f), ossia::instance_component_ptr(group)})});
+  n.inputs.count.value = 5;
+  n.inputs.pattern.value = Threedim::SceneDuplicator::Line;
+  n.inputs.spacing.value = 2.f;
+  n();
+
+  score::gfx::FlatScene flat;
+  score::gfx::flattenScene(n.outputs.scene_out.scene, flat, 1.f);
+  REQUIRE(flat.instances.size() == 5);
+  for(int i = 0; i < 5; ++i)
+  {
+    CAPTURE(i);
+    CHECK(flat.instances[i].instance == group);
+    CHECK(flat.instances[i].worldTransform(0, 3) == Approx(2.f * i - 4.f));
+    CHECK(flat.instances[i].worldTransform(1, 3) == Approx(1.f));
+  }
 }
 
 TEST_CASE("SceneDuplicator Ring places clones on a circle of `radius`",

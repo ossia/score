@@ -24,12 +24,16 @@ namespace Threedim
 // successive writes produce the same value. At UV seams they disagree
 // and the last write wins — a known small artifact compared to
 // un-indexing the whole mesh.
+//
+// mikktspace gives the sign for a V axis that goes up the image. glTF's goes
+// down it, and its normal maps are still +Y up: `v_down` turns the sign, so
+// that cross(normal, tangent.xyz) * tangent.w is up the image there too.
 inline std::shared_ptr<std::vector<float>> generate_tangents_mikktspace(
     const std::shared_ptr<std::vector<float>>& positions,
     const std::shared_ptr<std::vector<float>>& normals,
     const std::shared_ptr<std::vector<float>>& texcoords,
     const std::shared_ptr<std::vector<uint32_t>>& indices,
-    uint32_t vertex_count)
+    uint32_t vertex_count, bool v_down)
 {
   if(!positions || !normals || !texcoords || vertex_count == 0)
     return {};
@@ -64,13 +68,15 @@ inline std::shared_ptr<std::vector<float>> generate_tangents_mikktspace(
     const uint32_t* indices; // null when un-indexed
     uint32_t num_faces;
     std::vector<float>* tangents;
+    float sign;
   };
   UserData ud{positions->data(),
               normals->data(),
               texcoords->data(),
               indices ? indices->data() : nullptr,
               num_faces,
-              tangents.get()};
+              tangents.get(),
+              v_down ? -1.f : 1.f};
 
   auto vertexIndex
       = [](const UserData& u, int iFace, int iVert) -> uint32_t {
@@ -121,7 +127,7 @@ inline std::shared_ptr<std::vector<float>> generate_tangents_mikktspace(
     t[v * 4 + 0] = tangent[0];
     t[v * 4 + 1] = tangent[1];
     t[v * 4 + 2] = tangent[2];
-    t[v * 4 + 3] = sign;
+    t[v * 4 + 3] = u.sign * sign;
   };
   (void)vertexIndex;
 

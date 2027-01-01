@@ -582,7 +582,7 @@ public:
   // slab.
   //
   // Hence TWO shared allocators: m_vertexAllocator in vertex units and
-  // m_indexAllocator in index units, both capped at 8M slots. Each slab carries
+  // m_indexRanges in index units, 8M slots each to start with. Each slab carries
   // one vertex_slot and one index_slot, and per-stream byte offsets derive as
   // vertex_slot.offset * stride and index_slot.offset * 4, so lockstep is
   // structural. Indirect draw takes baseVertex = vertex_slot.offset and
@@ -591,9 +591,11 @@ public:
   // Cache: a stable_id hit reuses the slab and skips the upload; a miss allocates.
   // The sweep frees slabs unseen for `grace` frames.
   //
-  // Backing buffers are pointer-stable for the registry's lifetime, so downstream
-  // bindings resolve once: 128 MB each for positions, normals, tangents and
-  // colors, 64 MB per texcoord stream, 32 MB indices.
+  // The vertex streams' buffers are pointer-stable for the registry's lifetime,
+  // so downstream bindings resolve once: 128 MB each for positions, normals,
+  // tangents and colors, 64 MB per texcoord stream. The index buffer starts at
+  // 32 MB and is replaced by a larger one when the meshes need it
+  // (growIndexStream): whoever publishes it compares its globalResourceId().
 
   enum class MeshStream : uint8_t
   {
@@ -616,8 +618,10 @@ public:
 
   // Capacity reserved per stream at init: 128 MB for positions, normals, tangents
   // and colors (16 B stride, 8M verts), 64 MB for each texcoord stream (8 B),
-  // 32 MB for indices (4 B). A scene exceeding these gets a sentinel allocation
-  // from allocate() and the caller skips the mesh.
+  // 32 MB for indices (4 B). The indices grow past it on demand; a scene that
+  // exceeds the vertex streams gets a sentinel allocation from allocate() and
+  // the caller skips the mesh. The capacity at any time is
+  // meshStreamCapacityBytes().
   static constexpr uint32_t kMeshCapBytes[(std::size_t)MeshStream::Count_]
       = {
           128u * 1024u * 1024u,
@@ -672,6 +676,13 @@ public:
   /// Mark a slab as seen this frame so sweep() doesn't reclaim it.
   void markMeshSlabSeen(uint64_t stable_id, uint32_t current_frame) noexcept;
 
+  /// Whether a slab is still held for @p stable_id: the id is then not free
+  /// to name another mesh.
+  bool hasMeshSlab(uint64_t stable_id) const noexcept
+  {
+    return m_meshSlabs.find(stable_id) != m_meshSlabs.end();
+  }
+
   /// Release slabs whose `last_seen_frame < current_frame - grace`.
   /// Grace defaults to 2 (covers FramesInFlight+1 on typical backends).
   void sweepMeshSlabs(uint32_t current_frame, uint32_t grace = 2) noexcept;
@@ -697,6 +708,12 @@ public:
   void drainExpiredPendingReleases(
       uint32_t current_frame, uint32_t grace = 2) noexcept;
 
+  /// Whether the mesh arena gets room back without a scene changing: a release
+  /// is waiting out its grace, or a slab was not marked seen in
+  /// @p current_frame and goes in a later sweep. For a caller acquireMeshSlab()
+  /// refused in this frame. Walks every slab.
+  bool expectsMeshRoom(uint32_t current_frame) const noexcept;
+
   /// Explicit release of a slab by stable_id (used on scene teardown).
   /// The release is enqueued into the pending-releases grace queue and freed
   /// from the OffsetAllocator only after `grace` frames have elapsed, matching
@@ -709,9 +726,20 @@ public:
   uint32_t meshSlabOffsetBytes(
       const MeshSlab& slab, MeshStream stream) const noexcept;
 
-  /// Backing QRhiBuffer for a stream. Stable pointer across the
-  /// registry's lifetime (pre-sized, never grown).
+  /// Backing QRhiBuffer for a stream. Stable pointer across the registry's
+  /// lifetime for the vertex streams. The one of the indices is another buffer
+  /// after acquireMeshSlab() had to make room: the slabs keep their offsets.
   QRhiBuffer* meshStreamBuffer(MeshStream s) const noexcept;
+
+  /// Size of that buffer: the extent to bind.
+  uint32_t meshStreamCapacityBytes(MeshStream s) const noexcept;
+
+  /// Copies the indices into the buffer that replaced theirs, if there is one
+  /// since the last call. To record outside of a pass, once the update batches
+  /// given to uploadMeshStream() are submitted and before anything reads or
+  /// writes the index stream: every Scene Preprocessor does, first thing in its
+  /// initial passes.
+  void recordIndexStreamGrowth(RenderList& renderer, QRhiCommandBuffer& cb);
 
   /// Upload CPU bytes into a slab's stream. Thin wrapper around
   /// QRhiResourceUpdateBatch::uploadStaticBuffer at the slab's
@@ -779,8 +807,8 @@ private:
 
   // Per-stream backing buffers, one QRhiBuffer per attribute. Allocation is not
   // per-stream: a single m_vertexAllocator hands out vertex-unit slots that every
-  // vertex stream interprets through its own stride, and m_indexAllocator
-  // handles indices, keeping byte offsets in lockstep for baseVertex.
+  // vertex stream interprets through its own stride, and m_indexRanges
+  // hands out those of the indices, keeping byte offsets in lockstep for baseVertex.
   struct MeshStreamState
   {
     QRhiBuffer* buffer{};
@@ -794,6 +822,7 @@ private:
   struct PendingMeshUpload
   {
     QRhiResourceUpdateBatch* batch{};
+    QRhiBuffer* buffer{};
     uint32_t offset{};
     std::vector<std::byte> bytes;
   };
@@ -804,14 +833,57 @@ private:
 
   // Shared vertex / index allocators (slot units, not bytes).
   // capacity_slots = min(stream_capacity_bytes / stream_stride) across
-  // the vertex streams = 8M for the default sizes; index pool
-  // capacity = 8M slots.
+  // the vertex streams = 8M for the default sizes.
   std::unique_ptr<OffsetAllocator::Allocator> m_vertexAllocator;
-  std::unique_ptr<OffsetAllocator::Allocator> m_indexAllocator;
+
+  // The index stream: one range of 8M slots at first, and one more each time
+  // the buffer is replaced by a larger one. An OffsetAllocator cannot grow, and
+  // the slots already given keep their offset. A slab's index_slot.offset is
+  // that in the stream; its metadata belongs to the allocator of its range.
+  struct IndexRange
+  {
+    std::unique_ptr<OffsetAllocator::Allocator> allocator;
+    uint32_t first{};
+  };
+  std::vector<IndexRange> m_indexRanges;
+
+  // The buffers the index stream was in, whose content the next one has to
+  // receive, oldest first. Until recordIndexStreamGrowth() the oldest one that
+  // covers an offset is the one to upload to.
+  struct IndexGrowth
+  {
+    QRhiBuffer* from{};
+    QRhiBuffer* to{};
+    uint32_t bytes{};
+  };
+  std::vector<IndexGrowth> m_indexGrowths;
+
+  // Copied, and still named by geometries published in that frame.
+  struct ReplacedIndexBuffer
+  {
+    QRhiBuffer* buffer{};
+    int64_t frame{};
+  };
+  std::vector<ReplacedIndexBuffer> m_replacedIndexBuffers;
+
+  OffsetAllocator::Allocation allocateIndices(uint32_t count) noexcept;
+  bool growIndexStream(uint32_t count) noexcept;
+  void freeIndices(const OffsetAllocator::Allocation& slot) noexcept;
+  void releasedIndices(const OffsetAllocator::Allocation& slot) noexcept;
+  IndexRange* indexRangeOf(const OffsetAllocator::Allocation& slot) noexcept;
+  uint32_t freeIndexSlots() const noexcept;
+  void clearIndexStream() noexcept;
+
   uint32_t m_vertexSlotsCapacity{};
   uint32_t m_indexSlotsCapacity{};
+  // The most the device can hold.
+  uint32_t m_indexSlotsLimit{};
+  // The smallest size that could not be allocated, until m_indexRetryFrame.
+  uint32_t m_indexSlotsFailed{0xFFFFFFFFu};
+  uint32_t m_indexRetryFrame{};
   uint32_t m_vertexSlotsUsed{};
   uint32_t m_indexSlotsUsed{};
+  bool m_warnedIndexLimit{};
 
   ossia::hash_map<uint64_t, MeshSlab> m_meshSlabs;
 
@@ -827,6 +899,13 @@ private:
     OffsetAllocator::Allocation index_slot{};
   };
   std::vector<PendingRelease> m_pendingReleases;
+
+  // The frame counter the stamps above come from is the render list's, which
+  // starts at 0 again when the list is replaced (a resize) while the slabs
+  // stay. Stamps of the previous count are brought to the new one: their
+  // grace is served from now.
+  void followFrameCounter(uint32_t current_frame) noexcept;
+  uint32_t m_lastMeshFrame{};
 
   QRhi* m_rhi{};
 

@@ -54,8 +54,7 @@ public:
   {
     impl = nullptr;
 
-    exec_context->ui->unregister_node(id);
-    id = score::gfx::invalid_node_index;
+    const int32_t previous = std::exchange(id, score::gfx::invalid_node_index);
 
     m_decoder = dec;
     if(m_decoder)
@@ -65,12 +64,14 @@ public:
       auto n = makeVideoNode(m_decoder, tempo);
       impl = n.get();
       id = exec_context->ui->register_node(std::move(n));
+      exec_context->ui->place_node(id, previous);
     }
     else
     {
       impl = {};
       id = score::gfx::invalid_node_index;
     }
+    exec_context->ui->unregister_node(previous);
   }
 
   std::string label() const noexcept override

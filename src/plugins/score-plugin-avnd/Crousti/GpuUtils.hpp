@@ -2596,9 +2596,6 @@ struct scene_outputs_storage<T>
     // same downstream inlet. Consumers short-circuit on shared_ptr
     // identity + version, so publishing every frame costs only refcount
     // bumps.
-    if(!ctrl.scene.state)
-      return;
-
     auto* edge_sink = edge.sink;
     if(!edge_sink || !edge_sink->node)
       return;
@@ -2612,6 +2609,14 @@ struct scene_outputs_storage<T>
     if(it == edge_sink->node->input.end())
       return;
     int n = it - edge_sink->node->input.begin();
+
+    // No scene any more (PBR Mesh that lost its geometry): the sink would keep
+    // the last one, and the buffers it names, freed since.
+    if(!ctrl.scene.state)
+    {
+      rendered_node->second->withdrawScene(n, edge.source);
+      return;
+    }
 
     // NodeRenderer::process(port, scene_spec, source_key) handles additive
     // merging across multiple producers converging on the same sink port

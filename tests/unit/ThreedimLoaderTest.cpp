@@ -727,7 +727,7 @@ TEST_CASE("glTF: .glb binary container variant", "[threedim][gltf]")
   check_triangle_gltf_scene(*parser.m_raw_state);
 }
 
-TEST_CASE("glTF: positions-only file -> no normals, no tangents",
+TEST_CASE("glTF: positions-only file -> flat normals, no tangents",
           "[threedim][gltf]")
 {
   TempDir tmp;
@@ -749,12 +749,12 @@ TEST_CASE("glTF: positions-only file -> no normals, no tangents",
   REQUIRE(mesh);
   const auto& prim = mesh->primitives[0];
   CHECK(prim.vertex_count == 3);
-  // The glTF path does NOT generate normals; and tangent generation
-  // requires normals + uvs, so neither appears.
+  // The specification asks for flat normals when a file has none. Tangent
+  // generation requires texture coordinates, so there are no tangents.
   CHECK(find_attr(prim, ossia::attribute_semantic::position) != nullptr);
-  CHECK(find_attr(prim, ossia::attribute_semantic::normal) == nullptr);
+  CHECK(find_attr(prim, ossia::attribute_semantic::normal) != nullptr);
   CHECK(find_attr(prim, ossia::attribute_semantic::tangent) == nullptr);
-  CHECK(prim.attributes.size() == 1);
+  CHECK(prim.attributes.size() == 2);
 }
 
 TEST_CASE("glTF: materials, vertex colors, node hierarchy, camera, light",

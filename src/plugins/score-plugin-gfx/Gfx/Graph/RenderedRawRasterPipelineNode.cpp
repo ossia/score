@@ -3164,6 +3164,7 @@ void RenderedRawRasterPipelineNode::initState(
     {
       std::tie(m_mesh, m_meshbufs)
           = renderer.acquireMesh(drawGeometry(), res, m_mesh, m_meshbufs);
+      m_pipelineLayout = m_mesh->pipelineLayout;
       applyMeshCaps(
           m_meshbufs, renderer.state, n.descriptor().multiview_count,
           m_drawBindsTextures);
@@ -3247,7 +3248,10 @@ void RenderedRawRasterPipelineNode::initState(
         // Borrowed, so take the reference update() and the teardown both
         // assume: releaseState() drops one for every non-owned slot.
         RenderList::adoptBuffer(ssbo.buffer);
-        ssbo.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
+        // As refreshAuxiliaryBuffers: 0 is the rest of the buffer.
+        ssbo.size = geo_aux->byte_size > 0
+                        ? geo_aux->byte_size
+                        : std::max<int64_t>(0, gpu->byte_size - geo_aux->byte_offset);
         ssbo.offset = geo_aux->byte_offset;
         ssbo.owned = false;
       }
@@ -4018,31 +4022,53 @@ bool RenderedRawRasterPipelineNode::updateMaterials(
 }
 
 template <typename F>
-void RenderedRawRasterPipelineNode::refreshStorageBuffers(F&& refresh)
+bool RenderedRawRasterPipelineNode::refreshStorageBuffers(F&& refresh)
 {
   // The bind helpers skip an entry whose pointer is unchanged, so a per-SRB
   // call would only reach the first SRB: diff against the previous pointers
   // and patch every SRB from that.
-  // A pointer and the offset of its published range (U42).
-  using Bound = std::pair<QRhiBuffer*, int64_t>;
+  // A pointer and its published range (U42): a producer that publishes more
+  // of the buffer it published before changes the size alone.
+  struct Bound
+  {
+    QRhiBuffer* buffer{};
+    int64_t offset{};
+    int64_t size{};
+  };
   ossia::small_vector<Bound, 8> prevSsbos, prevUbos;
   for(const auto& e : m_storage.ssbos)
-    prevSsbos.push_back({e.buffer, e.offset});
+    prevSsbos.push_back({e.buffer, e.offset, e.size});
   for(const auto& e : m_storage.ubos)
-    prevUbos.push_back({e.buffer, e.offset});
+    prevUbos.push_back({e.buffer, e.offset, e.size});
 
   refresh();
 
   const auto moved = [](const auto& e, const Bound& prev) {
-    return e.buffer != prev.first || e.offset != prev.second;
+    return e.buffer != prev.buffer || e.offset != prev.offset
+           || (!e.owned && e.size != prev.size);
+  };
+  // What find_aux_size reports for a borrowed block: its published size, or
+  // with a size of 0 the end of its buffer from its offset. Compared without
+  // reading the previous buffer, which may already be retired.
+  const auto resized = [](const auto& e, const Bound& prev) {
+    return !e.owned
+           && (e.size != prev.size
+               || (e.size == 0 && (e.buffer != prev.buffer || e.offset != prev.offset)));
   };
   bool changed = false;
+  bool extentChanged = false;
   for(std::size_t i = 0; i < m_storage.ssbos.size(); ++i)
+  {
     changed |= moved(m_storage.ssbos[i], prevSsbos[i]);
+    extentChanged |= resized(m_storage.ssbos[i], prevSsbos[i]);
+  }
   for(std::size_t i = 0; i < m_storage.ubos.size(); ++i)
+  {
     changed |= moved(m_storage.ubos[i], prevUbos[i]);
+    extentChanged |= resized(m_storage.ubos[i], prevUbos[i]);
+  }
   if(!changed)
-    return;
+    return false;
 
   const auto patch = [&](QRhiShaderResourceBindings* srb) {
     if(!srb)
@@ -4070,15 +4096,194 @@ void RenderedRawRasterPipelineNode::refreshStorageBuffers(F&& refresh)
     patch(pass.p.srb);
   for(auto* invSrb : m_perInvocationSRBs)
     patch(invSrb);
+  return extentChanged;
 }
 
-void RenderedRawRasterPipelineNode::bindGeometryBuffersToAllSrbs(
+bool RenderedRawRasterPipelineNode::bindGeometryBuffersToAllSrbs(
     RenderList& renderer, QRhiResourceUpdateBatch& res)
 {
-  refreshStorageBuffers([&] {
-    bindUpstreamBuffersFromGeometry(
-        *renderer.state.rhi, res, m_storage, geometry.meshes->meshes[0], nullptr);
+  // Without a mesh, nothing is published: the blocks borrowed from the
+  // previous geometry stop reading its buffers.
+  static const ossia::geometry noGeometry{};
+  const ossia::geometry& mesh = geometry.meshes && !geometry.meshes->meshes.empty()
+                                    ? geometry.meshes->meshes[0]
+                                    : noGeometry;
+  return refreshStorageBuffers([&] {
+    bindUpstreamBuffersFromGeometry(*renderer.state.rhi, res, m_storage, mesh, nullptr);
   });
+}
+
+bool RenderedRawRasterPipelineNode::refreshAuxiliaryBuffers(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, bool geometryChanged)
+{
+  // Matched by name in the first mesh's auxiliaries. What is cheap runs every
+  // frame, since a producer changes neither the geometry nor its buffer to
+  // publish another range of it (the CSF fast path, the Scene Preprocessor's
+  // per-draw extent): the range of the buffer already borrowed, and a name that
+  // is no longer published. Adopting another buffer, or uploading a CPU one,
+  // waits for a geometry change, as producers that do it flag one.
+  QRhi& rhi = *renderer.state.rhi;
+  bool mustRecreatePasses = false;
+  const ossia::geometry* mesh = geometry.meshes && !geometry.meshes->meshes.empty()
+                                    ? &geometry.meshes->meshes[0]
+                                    : nullptr;
+
+  // Bind `aux` at its current range in every SRB that holds it.
+  const auto rebind = [&](const AuxiliarySSBO& aux) {
+    if(aux.binding < 0 || !aux.buffer)
+      return;
+    const auto range = aux.owned ? BufferRange{}
+                                 : bindableRange(
+                                       aux.buffer, aux.offset, aux.size,
+                                       aux.name.c_str(), aux.is_uniform);
+    for(auto& [e, pass] : m_passes)
+      if(pass.p.srb)
+        replaceBuffer(*pass.p.srb, aux.binding, aux.buffer, range);
+    for(auto* invSrb : m_perInvocationSRBs)
+      if(invSrb)
+        replaceBuffer(*invSrb, aux.binding, aux.buffer, range);
+  };
+
+  for(auto& aux : m_auxiliarySSBOs)
+  {
+    const auto* geo_aux = mesh ? mesh->find_auxiliary(aux.name) : nullptr;
+    const auto* geo_buf
+        = geo_aux && geo_aux->buffer >= 0 && geo_aux->buffer < (int)mesh->buffers.size()
+              ? &mesh->buffers[geo_aux->buffer]
+              : nullptr;
+    const auto* gpu
+        = geo_buf ? ossia::get_if<ossia::geometry::gpu_buffer>(&geo_buf->data) : nullptr;
+    const auto* cpu
+        = geo_buf ? ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf->data) : nullptr;
+
+    if(!(gpu && gpu->handle) && !cpu)
+    {
+      // No longer published (an InjectBuffer unwired, the producer gone): a
+      // block that borrowed it reads a zero-filled placeholder again, as when
+      // the name was never published, rather than the last buffer. Once: the
+      // placeholder is owned, so the frames after it skip this.
+      if(!aux.owned && aux.buffer)
+      {
+        RenderList::dropAdoptedBuffer(rhi, aux.buffer);
+        aux.buffer = nullptr;
+        aux.offset = 0;
+        createAuxPlaceholder(rhi, res, aux, renderer.state.renderSize);
+        rebind(aux);
+      }
+      continue;
+    }
+
+    if(gpu)
+    {
+      auto* new_buf = static_cast<QRhiBuffer*>(gpu->handle);
+      // A size of 0 is the buffer to its end, from the published offset.
+      const int64_t published
+          = geo_aux->byte_size > 0
+                ? geo_aux->byte_size
+                : std::max<int64_t>(0, gpu->byte_size - geo_aux->byte_offset);
+      if(aux.buffer == new_buf && !aux.owned)
+      {
+        if(aux.offset == geo_aux->byte_offset && aux.size == published)
+          continue;
+        if(refusesAux(aux, new_buf, geo_aux->byte_offset, geo_aux->byte_size))
+        {
+          // Stop borrowing it: the binding pass re-creates the placeholder
+          // for a null buffer.
+          RenderList::dropAdoptedBuffer(rhi, aux.buffer);
+          aux.buffer = nullptr;
+          aux.offset = 0;
+          mustRecreatePasses = true;
+          continue;
+        }
+        if(aux.offset != geo_aux->byte_offset)
+        {
+          // The same buffer, a new range: rebind it (U42).
+          aux.offset = geo_aux->byte_offset;
+          aux.size = published;
+          mustRecreatePasses = true;
+        }
+        else
+        {
+          // The same buffer, more or less of it: the block's range is the
+          // published extent, in every SRB that holds it, and $BYTESIZE_ /
+          // $COUNT_ follow it.
+          aux.size = published;
+          if(outputSizeReadsBufferSizes())
+            mustRecreatePasses = true;
+          else
+            rebind(aux);
+        }
+        continue;
+      }
+      if(!geometryChanged || aux.buffer == new_buf)
+        continue;
+
+      const bool refused
+          = refusesAux(aux, new_buf, geo_aux->byte_offset, geo_aux->byte_size);
+      if(refused && aux.buffer && !aux.owned)
+      {
+        // Stop borrowing the previous producer buffer: the binding pass
+        // re-creates the placeholder for a null buffer.
+        RenderList::dropAdoptedBuffer(rhi, aux.buffer);
+        aux.buffer = nullptr;
+        aux.offset = 0;
+        mustRecreatePasses = true;
+      }
+      else if(!refused)
+      {
+        if(aux.owned && aux.buffer)
+          aux.buffer->deleteLater();
+        else if(aux.buffer)
+          RenderList::dropAdoptedBuffer(rhi, aux.buffer);
+        // Borrowed: a reference in RenderList's adoption registry, so the
+        // producer's release defers to the drop above.
+        RenderList::adoptBuffer(new_buf);
+        aux.buffer = new_buf;
+        aux.size = published;
+        aux.offset = geo_aux->byte_offset;
+        aux.owned = false;
+        mustRecreatePasses = true;
+      }
+    }
+    else if(cpu && geometryChanged)
+    {
+      // CPU buffer: upload its published range to the GPU (U42), in a buffer
+      // of the kind the shader declares, as the first bind does: a uniform
+      // block got a storage buffer here.
+      const int64_t off = std::max<int64_t>(0, geo_aux->byte_offset);
+      if(cpu->raw_data && cpu->byte_size > off)
+      {
+        const int64_t sz
+            = geo_aux->byte_size > 0
+                  ? std::min<int64_t>(geo_aux->byte_size, cpu->byte_size - off)
+                  : cpu->byte_size - off;
+        const auto* src = static_cast<const char*>(cpu->raw_data.get()) + off;
+
+        if(aux.owned && aux.buffer)
+          renderer.releaseBuffer(aux.buffer);
+        else if(aux.buffer)
+          RenderList::dropAdoptedBuffer(rhi, aux.buffer);
+
+        const auto usage
+            = aux.is_uniform ? QRhiBuffer::UniformBuffer : QRhiBuffer::StorageBuffer;
+        const auto type = bufferTypeFor(usage);
+        auto* buf = rhi.newBuffer(type, usage, sz);
+        buf->setName(QByteArray("RRP_aux_") + aux.name.c_str());
+        buf->create();
+        if(type == QRhiBuffer::Dynamic)
+          res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
+        else
+          res.uploadStaticBuffer(buf, 0, sz, src);
+
+        aux.buffer = buf;
+        aux.size = sz;
+        aux.offset = 0;
+        aux.owned = true;
+        mustRecreatePasses = true;
+      }
+    }
+  }
+  return mustRecreatePasses;
 }
 
 void RenderedRawRasterPipelineNode::dropCameraInletGeometry()
@@ -4215,8 +4420,11 @@ void RenderedRawRasterPipelineNode::update(
 
   // Refresh upstream-bound storage_input / uniform_input buffers from input
   // ports, then patch every SRB that already exists.
-  resizeCountedStorage(*renderer.state.rhi, res, n.input, n.descriptor(), m_storage);
-  refreshStorageBuffers([&] { bindUpstreamBuffers(renderer, n.input, m_storage); });
+  // extentChanged: a block's size, which $BYTESIZE_ / $COUNT_ read, changed.
+  bool extentChanged = resizeCountedStorage(
+      *renderer.state.rhi, res, n.input, n.descriptor(), m_storage);
+  extentChanged |= refreshStorageBuffers(
+      [&] { bindUpstreamBuffers(renderer, n.input, m_storage); });
   // Same for read-only csf_image_input: adopt the matching upstream
   // auxiliary_texture. Called per frame so a producer that swaps its
   // QRhiTexture on resize or rebuild flows through. The helper is idempotent
@@ -4240,11 +4448,12 @@ void RenderedRawRasterPipelineNode::update(
       if(invSrb)
         bindUpstreamImagesFromGeometry(
             m_storage, geometry.meshes->meshes[0], invSrb);
-    bindGeometryBuffersToAllSrbs(renderer, res);
   }
+  extentChanged |= bindGeometryBuffersToAllSrbs(renderer, res);
 
   // Update the geometry (sync with ModelDisplayNode)
 
+  const bool geometryChanged = this->geometryChanged;
   if(this->geometryChanged)
   {
     if(geometry.meshes)
@@ -4300,8 +4509,8 @@ void RenderedRawRasterPipelineNode::update(
         }
       }
 
-      // Only recreate passes when the mesh object itself changed (different
-      // vertex layout / topology). When the same mesh is reused with updated
+      // Only recreate passes when the mesh object changed, or its vertex layout
+      // or topology did (below). When the same mesh is reused with updated
       // buffer contents (e.g. feedback ping-pong), the existing pipeline is
       // still valid — acquireMesh already updated the buffers in place.
       if(m_mesh != prevMesh || m_passes.empty())
@@ -4321,112 +4530,15 @@ void RenderedRawRasterPipelineNode::update(
     // one. A sampler change forces pass recreation so the SRB rebinds.
     if(rebindAuxTextures(renderer))
       mustRecreatePasses = true;
-
-    // Re-match auxiliary SSBOs from updated geometry
-    if(geometry.meshes && !geometry.meshes->meshes.empty())
-    {
-      const auto& mesh = geometry.meshes->meshes[0];
-      for(auto& aux : m_auxiliarySSBOs)
-      {
-        if(auto* geo_aux = mesh.find_auxiliary(aux.name))
-        {
-          if(geo_aux->buffer >= 0 && geo_aux->buffer < (int)mesh.buffers.size())
-          {
-            const auto& geo_buf = mesh.buffers[geo_aux->buffer];
-            if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&geo_buf.data))
-            {
-              const bool refused
-                  = gpu->handle
-                    && refusesAux(
-                        aux, static_cast<QRhiBuffer*>(gpu->handle),
-                        geo_aux->byte_offset, geo_aux->byte_size);
-              if(refused && aux.buffer && !aux.owned)
-              {
-                // Stop borrowing the previous producer buffer: the binding
-                // pass re-creates the placeholder for a null buffer.
-                RenderList::dropAdoptedBuffer(*renderer.state.rhi, aux.buffer);
-                aux.buffer = nullptr;
-                aux.offset = 0;
-                mustRecreatePasses = true;
-              }
-              else if(gpu->handle && !refused)
-              {
-                auto* new_buf = static_cast<QRhiBuffer*>(gpu->handle);
-                if(aux.buffer == new_buf && aux.offset != geo_aux->byte_offset)
-                {
-                  // The same buffer, a new range: rebind it (U42).
-                  aux.offset = geo_aux->byte_offset;
-                  aux.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
-                  mustRecreatePasses = true;
-                }
-                else if(aux.buffer != new_buf)
-                {
-                  if(aux.owned && aux.buffer)
-                    aux.buffer->deleteLater();
-                  else if(aux.buffer)
-                    RenderList::dropAdoptedBuffer(*renderer.state.rhi, aux.buffer);
-                  // Borrowed: a reference in RenderList's adoption registry,
-                  // so the producer's release defers to the drop above.
-                  RenderList::adoptBuffer(new_buf);
-                  aux.buffer = new_buf;
-                  aux.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
-                  aux.offset = geo_aux->byte_offset;
-                  aux.owned = false;
-                  mustRecreatePasses = true;
-                }
-                else if(const int64_t sz = geo_aux->byte_size > 0 ? geo_aux->byte_size
-                                                                  : gpu->byte_size;
-                        aux.size != sz)
-                {
-                  aux.size = sz;
-                  if(outputSizeReadsBufferSizes())
-                    mustRecreatePasses = true;
-                }
-              }
-            }
-            else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf.data))
-            {
-              // CPU buffer: upload its published range to the GPU (U42), in
-              // a buffer of the kind the shader declares, as the first bind
-              // does: a uniform block got a storage buffer here.
-              const int64_t off = std::max<int64_t>(0, geo_aux->byte_offset);
-              if(cpu->raw_data && cpu->byte_size > off)
-              {
-                auto& rhi = *renderer.state.rhi;
-                const int64_t sz
-                    = geo_aux->byte_size > 0
-                          ? std::min<int64_t>(geo_aux->byte_size, cpu->byte_size - off)
-                          : cpu->byte_size - off;
-                const auto* src = static_cast<const char*>(cpu->raw_data.get()) + off;
-
-                if(aux.owned && aux.buffer)
-                  renderer.releaseBuffer(aux.buffer);
-                else if(aux.buffer)
-                  RenderList::dropAdoptedBuffer(rhi, aux.buffer);
-
-                const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer
-                                                  : QRhiBuffer::StorageBuffer;
-                const auto type = bufferTypeFor(usage);
-                auto* buf = rhi.newBuffer(type, usage, sz);
-                buf->setName(QByteArray("RRP_aux_") + aux.name.c_str());
-                buf->create();
-                if(type == QRhiBuffer::Dynamic)
-                  res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
-                else
-                  res.uploadStaticBuffer(buf, 0, sz, src);
-
-                aux.buffer = buf;
-                aux.size = sz;
-                aux.offset = 0;
-                aux.owned = true;
-                mustRecreatePasses = true;
-              }
-            }
-          }
-        }
-      }
-    }
   }
+
+  // Top-level AUXILIARY blocks, every frame: a producer can publish another
+  // range of the same buffer without a new geometry.
+  if(refreshAuxiliaryBuffers(renderer, res, geometryChanged))
+    mustRecreatePasses = true;
+  // OUTPUTS.WIDTH / HEIGHT read a block's extent: the targets follow it.
+  if(extentChanged && outputSizeReadsBufferSizes())
+    mustRecreatePasses = true;
 
   bool recreateDueToGeometry = mustRecreatePasses && !recreateDueToMaterial;
 
@@ -4444,6 +4556,10 @@ void RenderedRawRasterPipelineNode::update(
   {
     mustRecreatePasses = true;
   }
+  // Another geometry in the same mesh object, or one that another consumer of
+  // the mesh was the first to load.
+  if(m_mesh && std::exchange(m_pipelineLayout, m_mesh->pipelineLayout) != m_mesh->pipelineLayout)
+    mustRecreatePasses = true;
   if(std::exchange(m_auxSamplerChanged, false))
     mustRecreatePasses = true;
   // OUTPUTS.WIDTH / HEIGHT may read inputs: the target follows them.
@@ -5841,17 +5957,23 @@ int RenderedRawRasterPipelineNode::resolveIntExpression(
     // Find the live byte size for a given aux name. Falls back to 0 if
     // the binding isn't yet live (first frame, unbound edge, etc.) —
     // count then resolves to 1, which is the zero-copy-safe default.
+    // A borrowed block's size is the extent its producer published, not the
+    // buffer's allocation; a published size of 0 is the rest of the buffer.
+    const auto borrowed_size = [](const auto& b) -> int64_t {
+      return b.size > 0 ? b.size
+                        : std::max<int64_t>(0, (int64_t)b.buffer->size() - b.offset);
+    };
     auto find_aux_size = [&](const std::string& name) -> int64_t {
       for(const auto& aux : m_auxiliarySSBOs)
         if(aux.name == name)
           return aux.size;
       for(const auto& s : m_storage.ssbos)
         if(s.name == name && s.buffer && s.buffer != m_storage.sentinelBuffer)
-          return !s.owned && s.size > 0 ? s.size : (int64_t)s.buffer->size();
+          return s.owned ? (int64_t)s.buffer->size() : borrowed_size(s);
       for(const auto& u : m_storage.ubos)
         if(u.name == name && u.buffer && !u.owned
            && u.buffer != m_storage.sentinelUniformBuffer)
-          return (int64_t)u.buffer->size();
+          return borrowed_size(u);
       return 0;
     };
 

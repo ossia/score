@@ -36,8 +36,7 @@ public:
 
   void set_script(const isf::descriptor& isf, const QString& vert)
   {
-    exec_context->ui->unregister_node(id);
-    id = score::gfx::invalid_node_index;
+    const int32_t previous = std::exchange(id, score::gfx::invalid_node_index);
 
     index = ++filter_index;
     this->m_last_input_filters = {};
@@ -52,7 +51,10 @@ public:
     auto msg = create_message();
     n->process(std::move(msg)); // note: node_id is incorrect at that point, it's ok
 
+    // In the place of the one it replaces.
     id = exec_context->ui->register_node(std::move(n));
+    exec_context->ui->place_node(id, previous);
+    exec_context->ui->unregister_node(previous);
   }
 
   ~geometry_filter_node() { exec_context->ui->unregister_node(id); }

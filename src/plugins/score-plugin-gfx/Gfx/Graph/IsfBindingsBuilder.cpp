@@ -864,6 +864,73 @@ bool syncBinding(QRhiShaderResourceBindings* srb, int binding, QRhiBuffer* buf)
   replaceBuffer(*srb, binding, buf);
   return true;
 }
+
+// Whether `binding` holds `buf` at `range` in `srb`.
+bool bindsRange(
+    const QRhiShaderResourceBindings& srb, int binding, const QRhiBuffer* buf,
+    BufferRange range)
+{
+  for(auto it = srb.cbeginBindings(); it != srb.cendBindings(); ++it)
+  {
+    const auto* d = reinterpret_cast<const QRhiShaderResourceBinding::Data*>(&*it);
+    if(d->binding != binding)
+      continue;
+    switch(d->type)
+    {
+      case QRhiShaderResourceBinding::Type::UniformBuffer:
+        return d->u.ubuf.buf == buf && quint32(d->u.ubuf.offset) == range.offset
+               && quint32(d->u.ubuf.maybeSize) == range.size;
+      case QRhiShaderResourceBinding::Type::BufferLoad:
+      case QRhiShaderResourceBinding::Type::BufferStore:
+      case QRhiShaderResourceBinding::Type::BufferLoadStore:
+        return d->u.sbuf.buf == buf && quint32(d->u.sbuf.offset) == range.offset
+               && quint32(d->u.sbuf.maybeSize) == range.size;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+// The range a borrowed entry is bound at, as the bindings are first built
+// with: a producer that publishes more or fewer bytes of the buffer it
+// published before changes the range, not the buffer.
+template <typename Entry>
+BufferRange rangeOf(const Entry& e, bool uniform)
+{
+  return e.owned ? BufferRange{}
+                 : bindableRange(e.buffer, e.offset, e.size, e.name.c_str(), uniform);
+}
+
+// A block borrowed from the geometry's auxiliaries whose name the geometry no
+// longer publishes (an InjectBuffer unwired, a producer gone): it reads the
+// zero-filled sentinel, as a block whose Buffer port is disconnected does,
+// instead of the last buffer it was given. Once only: the sentinel stays bound
+// until the name is published again. Blocks the port feeds are the port's.
+template <typename Entry>
+bool stopsBorrowingFromGeometry(QRhi& rhi, Entry& e, QRhiBuffer* sentinel)
+{
+  if(e.owned || e.from_port || !e.adopted || !sentinel || e.buffer == sentinel)
+    return false;
+  bindSentinel(rhi, e, sentinel);
+  e.offset = 0;
+  e.size = 0;
+  return true;
+}
+
+// As syncBinding, for an entry borrowed from a producer: also when the buffer
+// is the one bound and its published range is another.
+template <typename Entry>
+bool syncBorrowedBinding(QRhiShaderResourceBindings* srb, const Entry& e, bool uniform)
+{
+  if(!srb || e.binding < 0 || !e.buffer)
+    return false;
+  const auto range = rangeOf(e, uniform);
+  if(bindsRange(*srb, e.binding, e.buffer, range))
+    return false;
+  replaceBuffer(*srb, e.binding, e.buffer, range);
+  return true;
+}
 }
 
 void GraphicsStorageResources::release(RenderList& renderer)
@@ -1015,9 +1082,11 @@ void bindUpstreamBuffers(
     {
       if(buf == e.buffer && (int64_t)view.byte_offset == e.offset)
       {
-        if(!e.owned && e.from_port && view.byte_size > 0)
+        // A size of 0 is taken too: it means to the end of the buffer, so a
+        // producer that goes from a range to the whole buffer is followed.
+        if(!e.owned && e.from_port)
           e.size = view.byte_size;
-        syncBinding(srb, e.binding, buf);
+        syncBorrowedBinding(srb, e, false);
         continue;
       }
 
@@ -1097,7 +1166,10 @@ void bindUpstreamBuffers(
 
     if(found == e.buffer && (int64_t)view.byte_offset == e.offset)
     {
-      if(syncBinding(srb, e.binding, found))
+      // As for the storage blocks: 0, to the end of the buffer, is taken too.
+      if(found && !e.owned && e.from_port)
+        e.size = view.byte_size;
+      if(found && syncBorrowedBinding(srb, e, true))
         ubo_srb_changed = true;
       continue;
     }
@@ -1248,8 +1320,11 @@ void bindUpstreamBuffersFromGeometry(
       auto* handle = static_cast<QRhiBuffer*>(gpu->handle);
       if(refuse(handle, geo_aux->byte_offset, geo_aux->byte_size))
         return {};
+      // A size of 0 is the rest of the buffer from the published offset.
       return {handle,
-              geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size,
+              geo_aux->byte_size > 0
+                  ? geo_aux->byte_size
+                  : std::max<int64_t>(0, gpu->byte_size - geo_aux->byte_offset),
               false, geo_aux->byte_offset};
     }
     else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf.data))
@@ -1294,9 +1369,31 @@ void bindUpstreamBuffersFromGeometry(
         [&](const QRhiBuffer* b, int64_t off, int64_t sz) {
       return refuses(e, b, false, off, sz, 0);
     });
-    if(!resolved.handle
-       || (resolved.handle == e.buffer && resolved.byte_offset == e.offset))
+    if(!resolved.handle)
+    {
+      // Read-only blocks only: the sentinel is shared, a block that writes
+      // into it would hand its data to every other disconnected block.
+      if(e.access == "read_only" && stopsBorrowingFromGeometry(rhi, e, store.sentinelBuffer))
+      {
+        if(srb && e.binding >= 0)
+          replaceBuffer(*srb, e.binding, e.buffer, BufferRange{});
+      }
+      else if(!e.owned && !e.from_port && e.buffer == store.sentinelBuffer)
+        syncBinding(srb, e.binding, e.buffer);
       continue;
+    }
+    if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
+    {
+      // The same buffer, published with another extent: the Scene
+      // Preprocessor's per_draws when a draw comes or goes within its
+      // capacity. The block's range is that extent, unless the Buffer port
+      // feeds the block: the port's extent wins, else each frame would
+      // switch the range between the two and patch every SRB twice.
+      if(!e.owned && !e.from_port)
+        e.size = resolved.byte_size;
+      syncBorrowedBinding(srb, e, false);
+      continue;
+    }
     if(resolved.owned)
     {
       letGoOf(rhi, e);
@@ -1322,9 +1419,25 @@ void bindUpstreamBuffersFromGeometry(
         [&](const QRhiBuffer* b, int64_t off, int64_t sz) {
       return refuses(e, b, true, off, sz, e.min_size);
     });
-    if(!resolved.handle
-       || (resolved.handle == e.buffer && resolved.byte_offset == e.offset))
+    if(!resolved.handle)
+    {
+      if(stopsBorrowingFromGeometry(rhi, e, store.sentinelUniformBuffer))
+      {
+        if(srb && e.binding >= 0)
+          replaceBuffer(*srb, e.binding, e.buffer, BufferRange{});
+      }
+      else if(!e.owned && !e.from_port && e.buffer == store.sentinelUniformBuffer)
+        syncBinding(srb, e.binding, e.buffer);
       continue;
+    }
+    if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
+    {
+      // As for the storage blocks: the Buffer port's extent wins.
+      if(!e.owned && !e.from_port)
+        e.size = resolved.byte_size;
+      syncBorrowedBinding(srb, e, true);
+      continue;
+    }
     if(resolved.owned)
     {
       letGoOf(rhi, e);

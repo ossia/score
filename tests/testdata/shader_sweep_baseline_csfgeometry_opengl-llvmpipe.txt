@@ -14,14 +14,18 @@ csf-aux-count-undeclared.cs	blank
 csf-aux-depth-binding.cs	render
 csf-aux-feedback-counter.cs	blank
 csf-aux-flexible-fallback.cs	render
+csf-aux-image-3d-dispatch.cs	blank
 csf-auxiliary-buffer.cs	blank
 csf-buffer-range-probe.cs	render
 csf-copyfrom-aux-middle.cs	blank
+csf-copyfrom-colour-source.cs	blank
+csf-copyfrom-colour.cs	blank
 csf-default-probe.cs	blank
 csf-default-producer-bare.cs	blank
 csf-default-producer-full.cs	blank
 csf-geo-aux-image-binding.cs	render
 csf-geo-aux-image-rendersize.cs	render
+csf-position-modifier.cs	blank
 csf-procgeo-producer.cs	blank
 csf-runtime-probe.cs	render
 csf-rw-copy-aux-consumer.cs	blank
@@ -29,6 +33,7 @@ csf-rw-copy-consumer-persistent.cs	blank
 csf-rw-copy-consumer.cs	blank
 csf-rw-copy-initonce-producer.cs	blank
 csf-rw-offset.cs	blank
+csf-scene-filter-aabb-cull.cs	blank
 csf-scene-filter-zero-inplace.cs	blank
 csf-scene-filter-zero.cs	blank
 csf-semantic-mask-geometry.cs	blank

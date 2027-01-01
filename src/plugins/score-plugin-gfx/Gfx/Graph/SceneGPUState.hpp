@@ -2,9 +2,14 @@
 #include <score_plugin_gfx_export.h>
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <ossia/detail/ptr_set.hpp>
+
 #include <QMatrix4x4>
 
+#include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 namespace score::gfx
@@ -227,7 +232,8 @@ struct MaterialExtensionsGPU
   float transmission[4]{0.f, 0.f, 0.f, 20.f};
   // xyz = transmission_color, w = scatter_anisotropy
   float transmission_color[4]{1.f, 1.f, 1.f, 0.f};
-  // xyz = transmission_scatter (vec3), w = _pad
+  // xyz = transmission_scatter (vec3), w = KHR_materials_volume thickness
+  // (in the mesh's units; 0 = thin wall)
   float transmission_scatter[4]{0.f, 0.f, 0.f, 0.f};
 
   // --- Specular (KHR_materials_specular) + base specular anisotropy ---
@@ -239,8 +245,8 @@ struct MaterialExtensionsGPU
 
   // --- Thin-film iridescence (KHR_materials_iridescence) --------------
   // x = thin_film_weight (iridescence factor),
-  // y = thin_film_thickness (glTF average of min/max),
-  // z = thin_film_ior, w = _pad
+  // y = thickness in nanometres (glTF maximum: the film without a texture),
+  // z = thin_film_ior, w = thickness where the thickness texture is 0 (nm)
   float thin_film[4]{0.f, 400.f, 1.3f, 0.f};
 
   // --- Diffuse transmission (KHR_materials_diffuse_transmission) ------
@@ -276,7 +282,7 @@ struct MaterialExtensionsGPU
   //   12 = diffuse transmission color
   //   13 = subsurface factor
   //   14 = subsurface color
-  //   15 = reserved
+  //   15 = volume thickness
   uint32_t textureRefs[16]{
       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
@@ -626,6 +632,194 @@ void flattenScene(
     float aspectRatio,
     const GpuResourceRegistry* registry = nullptr);
 
+// Scene nodes the walks of flattenScene and IncrementalFlatScene entered since
+// the process started: what a test measures a walk it expects not to happen by.
+SCORE_PLUGIN_GFX_TEST_EXPORT
+uint64_t flattenedSceneNodeCount() noexcept;
+
+// A node with visible == false keeps its transforms, lights and cameras but
+// draws nothing, and neither does its subtree. Returns `in` itself when nothing
+// in it is hidden, so an all-visible scene is not copied.
+SCORE_PLUGIN_GFX_TEST_EXPORT
+ossia::scene_spec withoutHiddenDrawables(const ossia::scene_spec& in);
+
+// One input of a merged scene, walked on its own: what the tree walk of
+// flattenScene() collects, before anything that depends on the other inputs
+// (material and skin indices, the active camera, the order of blended draws).
+struct FlatSceneFragment
+{
+  FlatScene flat;
+
+  // Parallel to flat.draws and flat.lightArenaSlots: the payload each entry
+  // came from, which the walk deduplicates on. Two inputs can reach the same
+  // payload; the merged walk keeps it once.
+  std::vector<const ossia::mesh_component*> drawMeshes;
+  std::vector<const ossia::light_component*> lights;
+
+  // Parallel to flat.draws, flat.instances, flat.primitive_clouds and
+  // flat.scene_data: what each payload held when it was walked that a
+  // producer may replace behind the same payload, and announce with a new
+  // state only (the buffers it names, their versions, its counts).
+  std::vector<uint64_t> drawStamps;
+  std::vector<uint64_t> instanceStamps;
+  std::vector<uint64_t> cloudStamps;
+  std::vector<uint64_t> dataStamps;
+
+  // The meshes, instances, clouds and scene_data payloads of this input. Two
+  // inputs with none in common are composed without a per-entry lookup.
+  ossia::hash_set<const void*> payloads;
+
+  // Slot refs the walk found live in the registry. A producer freeing its
+  // slot does not change the scene that still names it.
+  std::vector<ossia::gpu_slot_ref> liveSlots;
+
+  // Only cameras, lights with a slot of their own, transforms and scene-wide
+  // settings: nothing the draws, instances, materials or skins are built from.
+  bool lightweight{};
+
+  // The node visits under which the walk emitted flat.worldTransforms, in
+  // walk order: the node, the world it was entered under, and the entries
+  // [first, end) emitted below it. The merged walk enters a node once per
+  // world, so composing inputs leaves out what an input emitted in a visit an
+  // earlier input made.
+  struct TransformScope
+  {
+    const void* node{};
+    std::array<float, 16> world{};
+    uint32_t first{};
+    uint32_t end{};
+  };
+  std::vector<TransformScope> transformScopes;
+
+  // The sets the walk deduplicates on, kept between walks for their storage.
+  // After a walk, `nodes` holds every (node, world) visit of this input.
+  struct WalkScratch;
+  std::shared_ptr<WalkScratch> scratch;
+
+  // The roots that walk went through, which `nodes` is keyed on by address.
+  // The walk may go through copies made for it (withoutHiddenDrawables), and
+  // a producer may replace its roots in place: held, no node they reach is
+  // freed, so no other node can take its address and match a key of `nodes`.
+  std::shared_ptr<const void> walkedRoots;
+
+  void clear()
+  {
+    flat.clear();
+    drawMeshes.clear();
+    lights.clear();
+    drawStamps.clear();
+    instanceStamps.clear();
+    cloudStamps.clear();
+    dataStamps.clear();
+    payloads.clear();
+    liveSlots.clear();
+    transformScopes.clear();
+    lightweight = false;
+  }
+};
+
+// flattenScene(withoutHiddenDrawables(merged)) for a scene merged from several
+// inputs, where an input that changed costs its own walk and the others are
+// kept. Producers publish their scene separately (an imported asset, a camera,
+// a light, an environment): moving the camera then walks the camera's scene,
+// not the asset's.
+class SCORE_PLUGIN_GFX_TEST_EXPORT IncrementalFlatScene
+{
+public:
+  enum class Change : uint8_t
+  {
+    // flat() is what it was.
+    None,
+    // Only lightweight inputs changed (see FlatSceneFragment::lightweight):
+    // cameras, activeCameraIndex, the camera mirror fields, lightArenaSlots,
+    // loaderLights[].index and worldTransforms were composed again. Draws,
+    // instances, clouds, scene_data, materials and skins are untouched, in
+    // content and in order.
+    Lightweight,
+    // As Lightweight, and inputs that draw changed in the values of their
+    // scene_transforms only: draws[], instances[] and primitive_clouds[] have
+    // other worldTransforms, and loaderLights[] were composed again. Their
+    // count, their order and every other field are untouched, as are
+    // scene_data, materials and skins.
+    Transforms,
+    // Everything was composed again.
+    Full
+  };
+
+  // `inputs` are the scenes `merged` is the ossia::merge_scenes of, in merge
+  // order. Empty when they are not known: `merged` is then walked as a whole.
+  // An input is walked again when its state, its version, the merged active
+  // variant or the liveness of a slot it names changed. When the tree it then
+  // publishes holds the payloads of the previous one in the same places, with
+  // the buffers they had, as under a producer that moved the transform it
+  // wraps its scene in, that walk only brings the world matrices up to date.
+  Change update(
+      std::span<const ossia::scene_spec* const> inputs,
+      const ossia::scene_spec& merged, const GpuResourceRegistry* registry);
+
+  // The consumer may write to what a Change::Lightweight update composes
+  // again, and to the material texture refs.
+  FlatScene& flat() noexcept { return m_flat; }
+  const FlatScene& flat() const noexcept { return m_flat; }
+
+  void clear();
+
+  // Number of input walks done so far, and how many of them only brought
+  // world matrices up to date.
+  uint64_t walkCount() const noexcept { return m_walks; }
+  uint64_t transformWalkCount() const noexcept { return m_transformWalks; }
+
+private:
+  struct Input
+  {
+    std::shared_ptr<const ossia::scene_state> state;
+    int64_t version{};
+    int32_t variant{-1};
+    const GpuResourceRegistry* registry{};
+    bool walked{};
+    // What the fragment was walked from besides the tree, for a later state
+    // to be compared with.
+    std::shared_ptr<const void> materials;
+    std::shared_ptr<const void> skeletons;
+    bool injects{};
+    // The fragment holds a walk, of this input or of the state it replaced.
+    bool holdsWalk{};
+    // Its world matrices changed in the update under way.
+    bool moved{};
+    // Where its entries are in m_flat: the draws that are not blended, its
+    // blended draws among all of them in walk order, instances and clouds.
+    std::size_t firstDraw{}, firstBlended{}, firstInstance{}, firstCloud{};
+    FlatSceneFragment fragment;
+  };
+
+  bool upToDate(
+      const Input& in, int32_t variant,
+      const GpuResourceRegistry* registry) const noexcept;
+  bool sameSources(const Input& in, const ossia::scene_state& st) const noexcept;
+  void composeFull(const ossia::scene_state& merged);
+  bool composeLightweight(const ossia::scene_state& merged);
+  bool composeTransforms(const ossia::scene_state& merged);
+
+  std::vector<Input> m_inputs;
+  std::vector<Input> m_previous;
+  std::vector<const FlatSceneFragment*> m_fragments;
+  FlatScene m_flat;
+  // Walk-order rank of each blended draw at the tail of m_flat.draws.
+  std::vector<uint32_t> m_blendedRanks;
+  // Its inverse: where the blended draw of each rank is.
+  std::vector<uint32_t> m_blendedPlaces;
+  // Index in m_flat.draws of the first blended draw.
+  std::size_t m_firstBlended{};
+  // m_flat holds every entry of every fragment, in fragment order: no payload
+  // is reached by two inputs.
+  bool m_concatenated{};
+  ossia::ptr_set<const ossia::light_component*> m_seenLights;
+  ossia::ptr_set<const ossia::camera_component*> m_seenCameras;
+  uint64_t m_walks{};
+  uint64_t m_transformWalks{};
+  bool m_composed{};
+};
+
 // Build a transient ossia::geometry that wraps a mesh_primitive's buffers
 // and attributes. The result is heap-allocated and owned by shared_ptr so
 // callers can keep it alive beyond the flatten pass (see DrawCall::owned_mesh).
@@ -635,5 +829,6 @@ primitiveToGeometry(const ossia::mesh_primitive& prim);
 
 SCORE_PLUGIN_GFX_EXPORT
 MaterialGPU packMaterial(const ossia::material_component& mc);
+SCORE_PLUGIN_GFX_TEST_EXPORT
 MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc);
 }
