@@ -986,6 +986,8 @@ TEST_CASE("Scenes, lanes and pads are edited with the same words", "[js]")
     CHECK(js.run("Score.pads(rack)[1].cuts[0]").toInt() == 0);
     CHECK(js.run("Score.pads(rack)[0].note").toInt() == 50);
     CHECK(js.run("Score.pads(rack)[0].upTo === null").toBool());
+    // Its pads are heard there
+    js.refuses("Score.remove(Score.outlet(rack, 0))", "cannot be removed");
     js.run("Score.setPad(rack, 0, {upTo: 60})");
     CHECK(js.run("Score.pads(rack)[0].upTo").toInt() == 60);
     js.run("Score.setPad(rack, 0, {note: 52})");

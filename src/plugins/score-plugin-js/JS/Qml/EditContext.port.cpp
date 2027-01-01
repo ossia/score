@@ -509,8 +509,19 @@ bool EditJsContext::removePort(QObject* obj)
   auto doc = ports ? ctx() : nullptr;
   if(!doc)
     return false;
+  const auto cmd = ports->makeRemove(*port);
+  if(!cmd)
+  {
+    const auto why = ports->whyKept(*port);
+    raise(QStringLiteral("Editor.remove: %1")
+              .arg(
+                  why.isEmpty() ? QStringLiteral("%1 cannot be removed")
+                                      .arg(describeObject(port))
+                                : why));
+    return true;
+  }
   auto [m, _] = macro(*doc);
-  m->submit(ports->makeRemove(*port));
+  m->submit(cmd);
   return true;
 }
 
