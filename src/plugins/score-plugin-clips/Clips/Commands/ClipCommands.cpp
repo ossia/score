@@ -262,6 +262,59 @@ void RemoveFadePort::deserializeImpl(DataStreamOutput& s)
   s >> m_clip >> m_port >> m_cables;
 }
 
+ChangeScenes::ChangeScenes(
+    const Launcher::Model& launcher, Launcher::Model::Placement after)
+    : m_launcher{launcher}
+    , m_before{launcher.placement()}
+    , m_after{std::move(after)}
+{
+}
+
+void ChangeScenes::undo(const score::DocumentContext& ctx) const
+{
+  m_launcher.find(ctx).setPlacement(m_before);
+}
+
+void ChangeScenes::redo(const score::DocumentContext& ctx) const
+{
+  m_launcher.find(ctx).setPlacement(m_after);
+}
+
+static void save(DataStreamInput& s, const Launcher::Model::Placement& p)
+{
+  s << p.names << int32_t(p.kept.size()) << int32_t(p.clips.size()) << p.matched;
+  for(const auto& [id, kept] : p.kept)
+    s << id << kept;
+  for(const auto& [id, scene] : p.clips)
+    s << id << scene;
+}
+
+static void load(DataStreamOutput& s, Launcher::Model::Placement& p)
+{
+  int32_t lanes{}, clips{};
+  s >> p.names >> lanes >> clips >> p.matched;
+  p.kept.resize(lanes);
+  p.clips.resize(clips);
+  for(auto& [id, kept] : p.kept)
+    s >> id >> kept;
+  for(auto& [id, scene] : p.clips)
+    s >> id >> scene;
+}
+
+void ChangeScenes::serializeImpl(DataStreamInput& s) const
+{
+  s << m_launcher;
+  save(s, m_before);
+  save(s, m_after);
+}
+
+void ChangeScenes::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_launcher;
+  load(s, m_before);
+  load(s, m_after);
+}
+
 ResizeClipContent::ResizeClipContent(
     const ClipModel& clip, TimeVal duration, double height, ExpandMode mode, LockMode lock)
     : m_cmd{clip, clip.endEvent().id(), duration, height, mode, lock}

@@ -152,7 +152,7 @@ public:
   static constexpr int defaultFirstNote = 36;
 
   //! From there on, the scenes that the interval does not have
-  static constexpr int32_t firstUnknownScene = 1 << 30;
+  static constexpr int32_t firstUnknownScene = Process::SceneSettings::firstUnknown;
 
   //! In the order of the scenes, then the unknown ones.
   [[nodiscard]] std::vector<Row> rows() const;
@@ -170,6 +170,21 @@ public:
   void matchScenes();
   [[nodiscard]] Process::SceneFollow sceneNames() const;
   void setSceneNames(Process::SceneFollow names);
+
+  //! The scenes that the clips and the lanes are for, by their ids
+  struct Placement
+  {
+    Process::SceneFollow names;
+    std::vector<std::pair<Id<Lane>, std::vector<Id<Process::Scene>>>> kept;
+    std::vector<std::pair<Id<LauncherClip>, Id<Process::Scene>>> clips;
+    //! See matchScenes()
+    bool matched{true};
+
+    friend bool operator==(const Placement&, const Placement&) noexcept = default;
+  };
+  [[nodiscard]] Placement placement() const;
+  //! As it is: nothing is matched by the names.
+  void setPlacement(const Placement& p);
 
   //! What replaces the lanes and the clips by those of a preset; the clips which
   //! are the same stay.
@@ -287,6 +302,7 @@ private:
   score::Command*
   loadScene(const rapidjson::Value& saved, const Id<Process::Scene>& to) const override;
   score::Command* clearScene(const Id<Process::Scene>& scene) const override;
+  score::Command* changeLevel(const Process::SceneLevelChange& change) const override;
 
   [[nodiscard]] QString unknownName(const Id<Process::Scene>& id) const;
 

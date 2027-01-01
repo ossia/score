@@ -3,6 +3,7 @@
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Preset.hpp>
 #include <Process/ProcessMetadata.hpp>
+#include <Process/Scene/ScenePatterns.hpp>
 #include <Process/Style/Volume.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
@@ -12,6 +13,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
 #include <Clips/Commands/Edit.hpp>
 #include <Clips/Launcher/LauncherCopy.hpp>
 #include <Clips/Track/Copy.hpp>
@@ -141,12 +143,8 @@ bool Model::hasScenes() const noexcept
 
 const Scenario::IntervalModel* Model::scenesInterval() const noexcept
 {
-  if(const auto src = Scenario::closestParentWithScenes(*this))
-    return src.interval;
-  for(auto p = parent(); p; p = p->parent())
-    if(auto itv = qobject_cast<const Scenario::IntervalModel*>(p))
-      return itv;
-  return nullptr;
+  const auto itv = Scenario::closestParentInterval(parent());
+  return itv ? &Scenario::sceneLevel(*itv) : nullptr;
 }
 
 std::vector<Row> Model::rows() const
@@ -252,6 +250,78 @@ void Model::setSceneNames(Process::SceneFollow names)
   m_names = std::move(names);
   m_matched = false;
   matchScenes();
+}
+
+Model::Placement Model::placement() const
+{
+  Placement p{.names = m_names, .kept = {}, .clips = {}, .matched = m_matched};
+  p.kept.reserve(m_lanes.size());
+  p.clips.reserve(clips.size());
+  for(const auto& l : m_lanes)
+    p.kept.emplace_back(l.id, l.kept);
+  for(const auto& c : clips)
+    p.clips.emplace_back(c.id(), c.scene());
+  return p;
+}
+
+void Model::setPlacement(const Placement& p)
+{
+  for(const auto& [id, kept] : p.kept)
+    if(const auto it
+       = ossia::find_if(m_lanes, [&](const Lane& l) { return l.id == id; });
+       it != m_lanes.end())
+      it->kept = kept;
+  for(const auto& [id, scene] : p.clips)
+    if(const auto it = clips.find(id); it != clips.end())
+    {
+      auto place = it->placement();
+      place.scene = scene;
+      it->setPlacement(place);
+    }
+  m_names = p.names;
+  m_matched = p.matched;
+  clipsChanged();
+}
+
+score::Command* Model::changeLevel(const Process::SceneLevelChange& change) const
+{
+  if(clips.empty()
+     && ossia::all_of(m_lanes, [](const Lane& l) { return l.kept.empty(); }))
+    return nullptr;
+
+  Process::SceneSettings from = change.from;
+  const auto add = [&](const Id<Process::Scene>& id) {
+    if(!from.find(id))
+      from.scenes.push_back({.id = id, .name = unknownName(id)});
+  };
+  for(const auto& c : clips)
+    add(c.scene());
+  for(const auto& l : m_lanes)
+    for(const auto& k : l.kept)
+      add(k);
+
+  const auto mapping = Process::matchScenes(from, change.to);
+  auto after = placement();
+  after.matched = true;
+  after.names.names.clear();
+  after.names.owner = change.after;
+  const auto mapped = [&](const Id<Process::Scene>& id) {
+    if(const auto it = mapping.find(id); it != mapping.end())
+      return it->second;
+    const auto& name = from.find(id)->name;
+    auto& unknown = after.names.names;
+    const auto it = ossia::find_if(unknown, [&](const auto& n) { return n.second == name; });
+    if(it != unknown.end())
+      return it->first;
+    return unknown.emplace_back(firstUnknownScene + int32_t(unknown.size()), name).first;
+  };
+  for(auto& [id, scene] : after.clips)
+    scene = mapped(scene);
+  for(auto& [id, kept] : after.kept)
+    for(auto& scene : kept)
+      scene = mapped(scene);
+  return after == placement() ? nullptr
+                              : new Command::ChangeScenes{*this, std::move(after)};
 }
 
 void Model::setPending(Request r)

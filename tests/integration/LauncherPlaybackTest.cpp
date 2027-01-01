@@ -142,7 +142,7 @@ struct Piece
       return static_cast<Launcher::Model&>(
           Process::asHost(nodal)->childProcesses().at(add->processId()));
     }
-    // The box follows the scenes of the root instead of having its own.
+    // The box plays the scenes of the root.
     for(auto name : {"Verse", "Chorus"})
       submit<AddScene>(root(), QString::fromLatin1(name));
     auto& scenar = score::test::base_scenario(doc);
@@ -354,7 +354,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a launcher in another process follows the scenes on their sample, one in a box or in "
+    "a launcher in another process or in a box follows the scenes on their sample, one in "
     "a clip does not",
     "[integration][launcher][scenes]")
 {
@@ -402,13 +402,147 @@ TEST_CASE(
     };
     for(; now < 6000; now += frames)
       play.tick();
-    if(nested || where == Piece::InBox)
+    if(nested)
     {
       CHECK(began.empty());
       return;
     }
     REQUIRE(began.size() == 1);
     CHECK(std::abs(began[0] - 1000) <= 1);
+  });
+}
+
+TEST_CASE(
+    "the clips of a launcher go to the scenes of the same name when its box has others",
+    "[integration][launcher][scenes][level]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using enum Scenario::SceneLevel;
+    Piece p{ctx, Piece::InBox};
+    auto& launcher = p.launcher;
+    auto& stack = p.doc.commandStack();
+    auto& box = *Scenario::closestParentInterval(&launcher);
+    REQUIRE(box.sceneLevel() == Parent);
+    REQUIRE(launcher.scenesInterval() == &p.root());
+    auto& verse = p.clip(0, 0, "verse");
+    auto& chorus = p.clip(0, 1, "chorus");
+    const auto names = [&] {
+      QStringList res;
+      for(const auto& row : launcher.rows())
+        res << (row.known ? row.name : '(' + row.name + ')');
+      return res;
+    };
+    const auto sceneOf = [&](const LauncherClip& c) {
+      for(const auto& row : launcher.rows())
+        if(row.scene == c.scene())
+          return row.name;
+      return QString{};
+    };
+    REQUIRE(names() == QStringList{"Verse", "Chorus"});
+    const auto before = launcher.placement();
+
+    p.submit<SetSceneLevel>(box, Own);
+    CHECK(launcher.scenesInterval() == &box);
+    CHECK(launcher.hasScenes());
+    CHECK(names() == QStringList{"Verse", "Chorus"});
+    p.submit<RemoveScene>(box, box.scenes()->scenes[1].id);
+    p.submit<AddScene>(box, QStringLiteral("Bridge"));
+    p.submit<AddScene>(p.root(), QStringLiteral("Outro"));
+    // The same number
+    REQUIRE(box.scenes()->scenes.back().id == p.root().scenes()->scenes.back().id);
+    auto& bridge = p.clip(1, 1, "bridge");
+    CHECK(names() == QStringList{"Verse", "Bridge", "(Removed scene)"});
+    const auto own = launcher.placement();
+    const auto json = score::test::save_as_json(p.doc);
+
+    p.submit<SetSceneLevel>(box, Parent);
+    CHECK(names() == QStringList{"Verse", "Chorus", "Outro", "(Removed scene)", "(Bridge)"});
+    CHECK(sceneOf(verse) == "Verse");
+    CHECK(sceneOf(bridge) == "Bridge");
+    score::test::replay_last_command(p.doc);
+    CHECK(names() == QStringList{"Verse", "Chorus", "Outro", "(Removed scene)", "(Bridge)"});
+    stack.undo();
+    CHECK(launcher.placement() == own);
+    CHECK(names() == QStringList{"Verse", "Bridge", "(Removed scene)"});
+    CHECK(score::test::save_as_json(p.doc) == json);
+    stack.redo();
+    p.submit<SetSceneLevel>(box, Own);
+    CHECK(sceneOf(bridge) == "Bridge");
+    CHECK(names() == QStringList{"Verse", "Bridge", "(Removed scene)"});
+
+    p.submit<SetSceneLevel>(box, None);
+    CHECK(!launcher.hasScenes());
+    CHECK(launcher.scenesInterval() == &box);
+    CHECK(sceneOf(verse) == "Verse");
+    p.submit<SetSceneLevel>(box, Parent);
+    CHECK(sceneOf(verse) == "Verse");
+    CHECK(launcher.rows()[0].known);
+    while(launcher.placement() != before && stack.canUndo())
+      stack.undo();
+    CHECK(sceneOf(verse) == "Verse");
+    CHECK(sceneOf(chorus) == "Chorus");
+
+    // A clip only plays in its own scene: nothing inside follows the others
+    CHECK(verse.content().sceneLevel() == None);
+    CHECK(!Scenario::closestParentWithScenes(verse.content()));
+    // Also in a file from before the intervals said it
+    auto older = toJson(verse);
+    older.replace("\"OwnScenes\":true,", "").replace(",\"OwnScenes\":true", "");
+    REQUIRE(!older.contains("OwnScenes"));
+    const auto saved = readJson(older);
+    JSONObject::Deserializer des{saved};
+    const LauncherClip loaded{des, p.ctx, &launcher};
+    CHECK(loaded.content().sceneLevel() == None);
+  });
+}
+
+TEST_CASE(
+    "a launcher in a box that starts within a scene, and within a buffer, plays that scene",
+    "[integration][launcher][scenes][level]")
+{
+  const int frames = GENERATE(64, 512, 4096);
+  // In the box, maybe in the buffer where it starts
+  const bool later = GENERATE(false, true);
+  score::test::run_in_app([=](const score::GUIApplicationContext& ctx) {
+    Piece p{ctx};
+    p.submit<AddScene>(p.root(), QStringLiteral("Chorus"));
+    auto& scenar = score::test::base_scenario(p.doc);
+    Macro m{new AddProcessInNewBoxMacro, p.ctx};
+    auto& before = m.createIntervalAfter(
+        scenar, scenar.startEvent().states().front(),
+        {Stepper::samples(3000, p.rate), 0.1});
+    auto& box = m.createIntervalAfter(
+        scenar, before.endState(), {Stepper::samples(480000, p.rate), 0.1});
+    auto& launcher = static_cast<Launcher::Model&>(
+        *m.createProcess(box, Metadata<ConcreteKey_k, Launcher::Model>::get(), {}, {}));
+    auto& start = m.createState(scenar, scenar.startEvent().id(), 0.7);
+    auto& until = m.createIntervalAfter(
+        scenar, start.id(), {Stepper::samples(3200, p.rate), 0.7});
+    m.commit();
+    if(later)
+      p.submit<AddMessagesToState>(
+          scenar.state(until.endState()),
+          State::MessageList{{p.sceneAddress("launch"), std::string{"Chorus"}}});
+    auto& clip = p.clip(
+        launcher, 0, 0, "clip", Metadata<ConcreteKey_k, Midi::ProcessModel>::get());
+    p.now();
+
+    Stepper play{p.doc, frames};
+    std::vector<int64_t> began;
+    int64_t now = 0;
+    play.between = [&] {
+      for(auto s : starts(play, clip))
+        began.push_back(now + s);
+    };
+    play.tick();
+    now += frames;
+    if(!later)
+      p.root().sceneRequested(
+        {.scene = 0, .quantization = 0., .asker = Process::SceneAsker::Interface});
+    for(; now < 9000; now += frames)
+      play.tick();
+    REQUIRE(began.size() == 1);
+    CHECK(std::abs(began[0] - (later ? 3200 : std::max(3000, frames))) <= 1);
   });
 }
 

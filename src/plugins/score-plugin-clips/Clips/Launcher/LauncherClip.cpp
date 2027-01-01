@@ -26,6 +26,7 @@ LauncherClip::LauncherClip(
 {
   metadata().setInstanceName(*this);
   content().metadata().setName(metadata().getName());
+  content().setScenes(std::nullopt, true);
   metadata().setColor(content().metadata().getColor());
   init();
 }
@@ -184,4 +185,9 @@ void JSONWriter::write(Clips::LauncherClip& clip)
     clip.m_muted = v->toBool();
   JSONObject::Deserializer content{obj["Clip"]};
   clip.m_clip = std::make_unique<Clips::ClipModel>(content, clip.m_context, &clip);
+
+  // Before intervals said which scenes they play
+  const auto& interval = obj["Clip"].obj["Constraint"];
+  if(!interval.HasMember("OwnScenes") && !interval.HasMember("Scenes"))
+    clip.content().setScenes(std::nullopt, true);
 }

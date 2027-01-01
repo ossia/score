@@ -55,6 +55,24 @@ public:
   using ClipsCommand::ClipsCommand;
 };
 
+//! What the clips are for, once the launcher plays other scenes
+class SCORE_PLUGIN_CLIPS_EXPORT ChangeScenes final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), ChangeScenes, "Change the scenes of clips")
+public:
+  ChangeScenes(const Launcher::Model& launcher, Launcher::Model::Placement after);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<Launcher::Model> m_launcher;
+  Launcher::Model::Placement m_before, m_after;
+};
+
 class SCORE_PLUGIN_CLIPS_EXPORT MoveClips final : public ClipsCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), MoveClips, "Move clips")
