@@ -1864,6 +1864,35 @@ ossia::flat_map<int, std::vector<double>> heard(const Pattern& p)
 }
 }
 
+namespace
+{
+QImage paintedTab(const Scenario::PatternTab& tab, bool shown)
+{
+  QImage img{60, 20, QImage::Format_ARGB32_Premultiplied};
+  img.fill(Process::GridStyle::instance().background);
+  QPainter p{&img};
+  tab.paint(p, {0., 0., 60., 20.}, shown, false, score::ButtonTile::None);
+  return img;
+}
+}
+
+TEST_CASE(
+    "patternist: the sign that plays a pattern is light blue at rest",
+    "[midi][pattern][ui][tabs]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto& style = Process::GridStyle::instance();
+    Scenario::PatternTab tab{.pattern = 0, .number = 0};
+    const auto sign = Scenario::PatternTab::launchRect({0., 0., 60., 20.}).center();
+    const QPoint inside{int(sign.x()) - 1, int(sign.y())};
+    CHECK(paintedTab(tab, false).pixelColor(inside) == style.playing(style.cell[0]));
+    CHECK(
+        paintedTab(tab, true).pixelColor(inside).lightness() < style.on.lightness());
+    tab.look = Scenario::SceneLook::Waiting;
+    CHECK(paintedTab(tab, false) != paintedTab({.pattern = 0, .number = 0}, false));
+  });
+}
+
 TEST_CASE(
     "patternist: a name that is typed goes to the pattern it was typed for",
     "[midi][pattern][ui]")

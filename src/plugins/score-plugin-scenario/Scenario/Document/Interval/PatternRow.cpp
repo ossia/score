@@ -5,6 +5,7 @@
 #include <Process/Scene/ScenePatterns.hpp>
 #include <Process/Style/GridStyle.hpp>
 #include <Process/Style/NumberedLabel.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TextEditor.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -97,14 +98,15 @@ void PatternTab::paint(
   style.toggle(p, r, {}, shown, hovered);
   const auto ground = shown ? style.on : hovered ? style.hoveredButton : style.cell[0];
   const QPointF triangle = launchRect(r).center();
-  if(!shown)
-    paintSceneLaunch(p, triangle, ground, look, launch);
-  else
-    paintLaunchSign(
-        p, triangle,
-        look == SceneLook::None ? score::mix(ground, style.buttonText(true), 0.45)
-                                : style.buttonText(true),
-        look, launch);
+  const auto sign_color
+      = shown ? look == SceneLook::None
+                    ? score::mix(ground, style.buttonText(true), 0.45)
+                    : style.buttonText(true)
+        : look == SceneLook::Waiting
+            ? score::readable(
+                  Process::Style::instance().EventPending().main.brush.color(), ground, 2.)
+            : style.playing(ground);
+  paintLaunchSign(p, triangle, sign_color, look, launch);
   p.setRenderHint(QPainter::Antialiasing, true);
   const double sign = signWidth(*this);
   const Process::NumberedLabel label{
