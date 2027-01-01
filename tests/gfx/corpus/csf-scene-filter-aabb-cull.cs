@@ -159,9 +159,9 @@ void main()
     PerDrawBounds bnd = scene_per_draw_bounds.data[i];
 
     // Local-space AABB → center + half-extents. ScenePreprocessor writes
-    // a ±FLT_MAX box for draws whose source didn't supply bounds;
-    // worldExtents then overflows and every plane test returns "inside",
-    // which is the intended fail-open behaviour for unknown bounds.
+    // a box of ±1e18 for draws whose source didn't supply bounds: larger
+    // than any scene, and small enough that nothing below overflows, so
+    // every plane test returns "inside".
     vec3 localCenter  = 0.5 * (bnd.aabb_min.xyz + bnd.aabb_max.xyz);
     vec3 localExtents = 0.5 * (bnd.aabb_max.xyz - bnd.aabb_min.xyz);
 

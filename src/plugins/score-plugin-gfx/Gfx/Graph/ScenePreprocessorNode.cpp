@@ -139,15 +139,17 @@ rawLightData(const ossia::light_component& lc, uint32_t transform_slot) noexcept
 
 // Pack an ossia::aabb into PerDrawBoundsGPU. An empty (inverted) box says that
 // the source mesh has no bounds, and so does one of zeros: that is what an
-// ossia::aabb nobody set holds. Both become a ±FLT_MAX "infinite" box, so that
-// culling shaders never cull the draw.
+// ossia::aabb nobody set holds. Both become a box of ±1e18, so that culling
+// shaders never cull the draw. Not ±FLT_MAX: the products of the shaders with it
+// are infinities, and NaN with a zero of the matrix. Readers that look for such
+// a box compare with 1e17.
 inline PerDrawBoundsGPU packBounds(const ossia::aabb& b) noexcept
 {
   PerDrawBoundsGPU g{};
   if(b.empty() || b == ossia::aabb{})
   {
-    constexpr float kPos = std::numeric_limits<float>::max();
-    constexpr float kNeg = -std::numeric_limits<float>::max();
+    constexpr float kPos = 1e18f;
+    constexpr float kNeg = -kPos;
     g.aabb_min[0] = kNeg; g.aabb_min[1] = kNeg; g.aabb_min[2] = kNeg;
     g.aabb_max[0] = kPos; g.aabb_max[1] = kPos; g.aabb_max[2] = kPos;
   }

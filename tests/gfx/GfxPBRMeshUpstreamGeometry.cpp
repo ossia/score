@@ -583,7 +583,8 @@ TEST_CASE(
   const bool unset = GENERATE(false, true);
   CAPTURE(backend_name(api), unset);
 
-  // Keeps the draws whose box is the "no box" one.
+  // Keeps the draws whose box is the "no box" one, which has a finite size: a
+  // shader that transforms its corners must not come to inf * 0.
   QTemporaryDir dir;
   const QString path = dir.filePath("keep-unbounded.csf");
   {
@@ -603,7 +604,8 @@ TEST_CASE(
 }*/
 void main()
 {
-  if(per_draw_bounds.data[0].x > -1e37 || per_draw_bounds.data[1].x < 1e37)
+  vec3 lo = per_draw_bounds.data[0].xyz, hi = per_draw_bounds.data[1].xyz;
+  if(lo.x > -1e17 || hi.x < 1e17 || !(hi.x - lo.x < 1e38))
     indirect_draw_cmds.data[1] = 0u;
 }
 )");
