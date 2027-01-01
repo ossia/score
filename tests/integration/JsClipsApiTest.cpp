@@ -26,7 +26,6 @@
 #include <QJSEngine>
 #include <QListWidget>
 #include <QMenu>
-#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
@@ -1178,12 +1177,11 @@ TEST_CASE("Reading the arguments of a call does not edit the score", "[js][clips
     for(const auto& [function, code] : calls)
     {
       js.refuses(QLatin1String(code), QStringLiteral("Editor.%1: reading").arg(function));
-      const QString caught = QLatin1String(code);
-      js.refuses(
-          QString{caught}.replace("() => Score", "() => { try { Score").replace(
-              QRegularExpression{R"((\{ try \{ Score\.\w+\([^()]*\)))"},
-              "\\1 } catch(e) { } }"),
-          QStringLiteral("Editor.%1: reading").arg(function));
+      QString caught = QLatin1String(code);
+      const auto edit = caught.indexOf("() => Score") + 6;
+      caught.insert(caught.indexOf(')', edit) + 1, " } catch(e) { } }");
+      caught.insert(edit, "{ try { ");
+      js.refuses(caught, QStringLiteral("Editor.%1: reading").arg(function));
     }
 
     js.run("Score.setLane(sequencer, 2, {mix: 0.25})");

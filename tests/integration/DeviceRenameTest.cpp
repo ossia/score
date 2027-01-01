@@ -30,8 +30,6 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
-#include <QRegularExpression>
-
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -52,15 +50,12 @@ State::Expression expression(const QString& s)
 
 int uses(score::Document& doc, const QString& device)
 {
-  static const auto count = [](const QString& text, const QRegularExpression& e) {
-    int n = 0;
-    for(auto it = e.globalMatch(text); it.hasNext(); it.next())
-      n++;
-    return n;
-  };
-  return count(
-      QString::fromUtf8(score::test::save_as_json(doc)),
-      QRegularExpression{QStringLiteral("(?<![a-z])%1:/").arg(device)});
+  const auto text = QString::fromUtf8(score::test::save_as_json(doc));
+  const QString root = device + ":/";
+  int n = 0;
+  for(auto i = text.indexOf(root); i >= 0; i = text.indexOf(root, i + root.size()))
+    n += i == 0 || text[i - 1] < u'a' || text[i - 1] > u'z';
+  return n;
 }
 
 struct Renaming

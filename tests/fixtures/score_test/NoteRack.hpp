@@ -4,14 +4,14 @@
 
 #include <Process/ExecutionSetup.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <NoteRack/Commands/NoteRackCommands.hpp>
 #include <NoteRack/Process.hpp>
 #include <libremidi/detail/conversion.hpp>
 #include <libremidi/message.hpp>
 #include <libremidi/ump.hpp>
 #include <score_test/EffectSequencer.hpp>
-
-#include <map>
 
 namespace score::test::rack
 {
@@ -104,7 +104,8 @@ struct player
   ossia::execution_state& st;
   std::shared_ptr<ossia::graph_interface> g;
   std::shared_ptr<source_t> source = std::make_shared<source_t>();
-  std::map<int32_t, output> outputs;
+  //! Each stays where it is when others are added
+  ossia::flat_map<int32_t, std::unique_ptr<output>> outputs;
   std::unique_ptr<ossia::buffer_tick> tick;
   std::vector<libremidi::ump> pending;
   int64_t frames{};
@@ -161,7 +162,7 @@ struct player
     auto n = std::make_shared<lambda_node<In, ossia::value_outlet>>();
     n->f = [f](In& in, auto&, const auto&) { f(in); };
     connect(o, n, n->root_inputs()[0]);
-    outputs[o.id().val()].node = n;
+    output_of(o.id().val()).node = n;
   }
   void connect(const Process::Outlet& o, ossia::node_ptr n, ossia::inlet* in)
   {
@@ -180,7 +181,7 @@ struct player
   //! From now on.
   void listen(const Process::Outlet& o)
   {
-    auto& res = outputs[o.id().val()];
+    auto& res = output_of(o.id().val());
     switch(o.type())
     {
       case PortType::Audio:
@@ -213,10 +214,18 @@ struct player
     }
   }
 
+  //! Made if it is not there
+  output& output_of(int32_t id)
+  {
+    auto& o = outputs[id];
+    if(!o)
+      o = std::make_unique<output>();
+    return *o;
+  }
   output& of(const Process::Outlet* o)
   {
     REQUIRE(o);
-    return outputs.at(o->id().val());
+    return *outputs.at(o->id().val());
   }
   output& main(PortType t) { return of(rack.outletList().main(t)); }
 
@@ -241,8 +250,8 @@ struct player
       tk.date = ossia::time_value{frames + buffer};
       source->request(tk);
       for(auto& [id, o] : outputs)
-        if(o.node)
-          o.node->request(tk);
+        if(o->node)
+          o->node->request(tk);
       if(before)
         before();
       (*tick)(buffer, double(frames) / st.sampleRate);

@@ -610,7 +610,7 @@ TEST_CASE("Note rack: a pad leaves the main outlet while it plays", "[noterack][
           in->channels() > 0 && !in->channel(0).empty() ? in->channel(0).back() : 0.);
     };
     r.connect(interval, sink, sink->root_inputs()[0]);
-    r.outputs[-1].node = sink;
+    r.output_of(-1).node = sink;
     auto& main = r.main(PortType::Audio).audio;
     r.on(36);
     r.on(38);

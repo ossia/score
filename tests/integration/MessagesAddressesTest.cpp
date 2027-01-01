@@ -38,6 +38,7 @@
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/flat_map.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -65,7 +66,6 @@
 #include <Execution/Settings/ExecutorModel.hpp>
 
 #include <condition_variable>
-#include <map>
 #include <mutex>
 
 using namespace score::test;
@@ -287,7 +287,7 @@ struct Piece
   void in_states(const std::vector<std::pair<double, State::Message>>& all)
   {
     auto& scenar = base_scenario(*doc);
-    std::map<double, State::MessageList> dates;
+    ossia::flat_map<double, State::MessageList> dates;
     for(const auto& [sample, m] : all)
       dates[sample].push_back(m);
     double y = 0.1;
@@ -310,7 +310,7 @@ struct Piece
     auto* p = add_process(*doc, QStringLiteral("2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2"), {});
     REQUIRE(p);
     auto& track = *safe_cast<Clips::Track::Model*>(p);
-    std::map<double, State::MessageList> dates;
+    ossia::flat_map<double, State::MessageList> dates;
     for(const auto& [sample, m] : all)
       dates[sample].push_back(m);
     for(const auto& [sample, messages] : dates)
@@ -496,7 +496,7 @@ TEST_CASE(
     // Before the first tick a State sends once what several messages wrote in
     // parts of an address, the process each of them: they end alike.
     const auto settled = [](const std::vector<Sent>& all) {
-      std::map<QString, QString> first;
+      ossia::flat_map<QString, QString> first;
       std::vector<Sent> res;
       for(const auto& m : all)
         if(m.tick == 0)

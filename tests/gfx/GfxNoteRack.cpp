@@ -112,7 +112,7 @@ struct gfx_player
     REQUIRE(o);
     Window w{plug};
     r.connect(*o, w.exec, w.exec->root_inputs()[0]);
-    r.outputs[o->id().val()].node = w.exec;
+    r.output_of(o->id().val()).node = w.exec;
     return w;
   }
   void draw(int buffers, int frames = 1)
@@ -566,7 +566,7 @@ TEST_CASE("Note rack: geometries go with the notes", "[gfx][noterack][geometry]"
       sink->add_geometry();
       auto& out = *m.outletList().main(PortType::Geometry);
       r.connect(out, sink, sink->root_inputs()[0]);
-      r.outputs[out.id().val()].node = sink;
+      r.output_of(out.id().val()).node = sink;
       const int32_t end = p.g.register_node(std::make_unique<BufferSinkNode>());
       r.after = [&] {
         p.plug.exec.setEdge(
@@ -619,7 +619,7 @@ TEST_CASE("Note rack: an event controls a geometry", "[gfx][noterack][geometry]"
       sink->add_geometry();
       auto& out = *m.outletList().main(PortType::Geometry);
       r.connect(out, sink, sink->root_inputs()[0]);
-      r.outputs[out.id().val()].node = sink;
+      r.output_of(out.id().val()).node = sink;
       const int32_t end = p.g.register_node(std::make_unique<BufferSinkNode>());
       r.after = [&] {
         p.plug.exec.setEdge(
