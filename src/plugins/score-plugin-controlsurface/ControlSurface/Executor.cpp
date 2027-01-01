@@ -199,6 +199,7 @@ ProcessExecutorComponent::ProcessExecutorComponent(
 
     const State::AddressAccessor& addr = map.at(ctl->id().val());
     system().setup.set_destination(addr, &outlet);
+    m_addresses.emplace_back(ctl->id().val(), addr);
     ctrl->setupExecution(inlet, this);
 
     // The outlet is the port that carries an address here, and register_node()
@@ -223,6 +224,36 @@ ProcessExecutorComponent::ProcessExecutorComponent(
         auto& inl = *static_cast<Process::ControlInlet*>(this->process().inlet(id));
         inletAdded(inl);
       });
+  QObject::connect(
+      &element, &Model::outputAddressesChanged, this, [this] { updateAddresses(); });
+}
+
+void ProcessExecutorComponent::updateAddresses()
+{
+  auto& ctx = this->system();
+  const auto& map = this->process().outputAddresses();
+  std::weak_ptr<ossia::control_surface_node> weak_node
+      = std::dynamic_pointer_cast<ossia::control_surface_node>(this->node);
+  for(int i = 0; i < std::ssize(m_addresses); i++)
+  {
+    auto& [id, current] = m_addresses[i];
+    const auto it = map.find(id);
+    if(it == map.end() || it->second == current)
+      continue;
+    current = it->second;
+    in_exec([i, weak_node,
+             clear = ossia::set_destination_impl<ossia::outlet>(
+                 *ctx.execState, *ctx.execGraph, State::AddressAccessor{}),
+             set = ossia::set_destination_impl<ossia::outlet>(
+                 *ctx.execState, *ctx.execGraph, current)] {
+      if(auto node = weak_node.lock(); node && i < std::ssize(node->root_outputs()))
+      {
+        auto& outlet = *node->root_outputs()[i];
+        clear(outlet);
+        set(outlet);
+      }
+    });
+  }
 }
 
 void ProcessExecutorComponent::inletAdded(Process::ControlInlet& inl)
@@ -236,6 +267,7 @@ void ProcessExecutorComponent::inletAdded(Process::ControlInlet& inl)
   inl.setupExecution(*fake, this);
 
   const State::AddressAccessor& addr = map.at(inl.id().val());
+  m_addresses.emplace_back(inl.id().val(), addr);
   auto set_addr
       = ossia::set_destination_impl<ossia::outlet>(*ctx.execState, *ctx.execGraph, addr);
 
