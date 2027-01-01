@@ -823,6 +823,23 @@ TEST_CASE(
           [](const auto& m, int n) { return new Patternist::SetCurrentPattern{m, n}; },
           [](Patternist::ProcessModel& m, int n) { m.setExecPattern(n, -1); });
     }
+#if defined(SCORE_TEST_HAS_FX)
+    {
+      auto& m = static_cast<EffectSequencer::Model&>(addProcess(
+          *doc, Metadata<PrettyName_k, EffectSequencer::Model>::get()));
+      keepsThePatternShown(
+          *doc, m,
+          [](const EffectSequencer::Model& m) {
+        auto list = m.patterns();
+        list.resize(2, list[0]);
+        return new EffectSequencer::EditPatterns{m, list, 0};
+      },
+          [](const auto& m, int n) {
+        return new EffectSequencer::SetCurrentPattern{m, n};
+      },
+          [](EffectSequencer::Model& m, int n) { m.setPlaying({.pattern = n}); });
+    }
+#endif
   });
 }
 

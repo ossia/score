@@ -170,6 +170,30 @@ struct Editor
     REQUIRE(view->width() > 500.);
   }
 
+  //! Not in the full view
+  struct Small
+  {
+  };
+  Editor(score::Document& d, Model& model, Small)
+      : doc{d}
+      , m{model}
+  {
+    auto p = score::IDocument::try_presenterDelegate<
+        Scenario::ScenarioDocumentPresenter>(doc);
+    REQUIRE(p);
+    auto factory = doc.context().app.interfaces<Process::LayerFactoryList>().get(
+        m.concreteKey());
+    REQUIRE(factory);
+    view = static_cast<View*>(
+        factory->makeLayerView(m, p->context(), &p->view().baseItem()));
+    presenter = static_cast<Presenter*>(
+        factory->makeLayerPresenter(m, view, p->context(), nullptr));
+    presenter->setWidth(800., 800.);
+    presenter->setHeight(300.);
+    own.reset(presenter);
+  }
+  std::unique_ptr<Presenter> own;
+
   void mouse(
       QEvent::Type t, QPointF pos, Qt::KeyboardModifiers mods = {},
       Qt::MouseButton b = Qt::LeftButton)
@@ -1778,7 +1802,7 @@ TEST_CASE("Effect sequencer editor: what plays does not change the pattern under
     addLane(m, -1, laneGraphKey(), {}, dc);
     auto p = pattern(m, {"--------"}, 8);
     CommandDispatcher<>{dc.commandStack}.submit(new EditPatterns{m, {p, p}, 0});
-    Editor e{*doc, m};
+    Editor e{*doc, m, Editor::Small{}};
     const auto row = [&](int pattern) {
       return std::ranges::count_if(m.patterns()[pattern].lanes[0].steps, [](auto s) {
         return s != Process::StepState::Off;

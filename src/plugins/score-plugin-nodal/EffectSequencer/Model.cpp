@@ -168,7 +168,7 @@ void Model::init()
   // The port is the only selector: what is saved, drawn and played follows it.
   connect(
       patternSelect.get(), &Process::ControlInlet::valueChanged, this,
-      [this](const ossia::value& v) { setCurrentPattern(ossia::convert<int>(v)); });
+      [this](const ossia::value& v) { selectPattern(ossia::convert<int>(v), false); });
 }
 
 static constexpr int32_t firstSignalId = 10;
@@ -590,6 +590,11 @@ void Model::setPatterns(std::vector<Pattern> p, int grown)
 
 void Model::setCurrentPattern(int n)
 {
+  selectPattern(n, true);
+}
+
+void Model::selectPattern(int n, bool asked)
+{
   n = std::clamp(n, 0, maxPatterns - 1);
 
   // As in the pattern sequencer: selecting past the end makes empty patterns,
@@ -628,7 +633,7 @@ void Model::setCurrentPattern(int n)
     currentPatternChanged(n);
     // With the scenes nobody chose it: only its place in the list is another
     if(!Scenario::followsScenes(*patternSelect))
-      showPattern(n);
+      asked ? showPattern(n) : m_shown.follow(n);
   }
   if(ossia::convert<int>(patternSelect->value()) != m_currentPattern)
     patternSelect->setValue(m_currentPattern);

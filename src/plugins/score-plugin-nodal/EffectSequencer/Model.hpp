@@ -247,6 +247,7 @@ public:
       routing READ routing WRITE setRouting NOTIFY routingChanged)
 
 private:
+  void selectPattern(int n, bool asked);
   //! Once the ports are there.
   void init();
   void makeSignalPorts();

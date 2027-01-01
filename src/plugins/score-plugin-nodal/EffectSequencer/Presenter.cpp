@@ -137,6 +137,8 @@ Presenter::~Presenter()
 {
   m_view->finishGesture();
   hideGraph();
+  blockSignals(true);
+  m_patternHeld.reset();
 }
 
 const Process::ProcessModel& Presenter::selectedAt(QPointF pos) const
@@ -225,6 +227,7 @@ void Presenter::setAlone()
   if(std::exchange(m_alone, true))
     return;
   m_view->setAlone();
+  m_patternHeld = m_model.shown().hold();
   showGraph();
 }
 

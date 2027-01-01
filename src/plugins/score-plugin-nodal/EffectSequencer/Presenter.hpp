@@ -126,6 +126,7 @@ private:
   const Process::ProcessModel* m_shown{};
   //! Of the lane that was cut: where it is pasted if none is selected
   int m_cutAt{-1};
+  Process::ShownPattern::Hold m_patternHeld;
   bool m_alone{};
 };
 }
