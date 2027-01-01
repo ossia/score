@@ -201,25 +201,14 @@ void ProcessGraphicsView::drawForeground(QPainter* painter, const QRectF& rect)
 
 void ProcessGraphicsView::drawBackground(QPainter* painter, const QRectF& rect)
 {
-  if(!this->currentBackground)
-  {
-    if(this->m_globalRenderers.empty())
-    {
-      return QGraphicsView::drawBackground(painter, rect);
-    }
-    else
-    {
-      if(this->m_globalRenderers.back()->render(painter, rect))
-        return;
-      else
-        return QGraphicsView::drawBackground(painter, rect);
-    }
-  }
+  // Always: the viewport is opaque for Qt, and a picture can be transparent or
+  // leave margins, where what was there before would stay
+  QGraphicsView::drawBackground(painter, rect);
 
-  if(currentBackground->render(painter, rect))
-    return;
-  else
-    return QGraphicsView::drawBackground(painter, rect);
+  if(currentBackground)
+    currentBackground->render(painter, rect);
+  else if(!m_globalRenderers.empty())
+    m_globalRenderers.back()->render(painter, rect);
 }
 
 void ProcessGraphicsView::resizeEvent(QResizeEvent* ev)
