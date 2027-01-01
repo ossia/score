@@ -6,6 +6,7 @@
 #include <Gfx/Graph/CustomMesh.hpp>
 #include <Gfx/Graph/GPUIndexWiden.hpp>
 #include <Gfx/Graph/GPUStridedCopy.hpp>
+#include <Gfx/Graph/GeometryTopology.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/RhiClearBuffer.hpp>
@@ -4735,6 +4736,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // The topology of each command, and whether one is not a triangle list.
       std::vector<uint32_t> topologies;
       bool mixedTopologies{};
+      // The indices on the CPU, for the draw_index_sources auxiliary, and what
+      // keeps them alive.
+      struct IndexSources
+      {
+        std::vector<DrawIndexSource> sources;
+        std::vector<std::shared_ptr<void>> owners;
+      };
+      std::shared_ptr<IndexSources> indexSources = std::make_shared<IndexSources>();
     } acc;
 
     acc.perDraws.reserve(std::max(m_lastDrawCount, fs.draws.size()));
@@ -5225,6 +5234,23 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       acc.indirectCmds.push_back(cmd);
       const bool triangles = mesh->topology == ossia::geometry::triangles;
       acc.topologies.push_back(uint32_t(mesh->topology));
+      if(cpu_idx)
+      {
+        const uint32_t size = mesh->index.format == decltype(mesh->index)::uint16 ? 2 : 4;
+        const int64_t offset = mesh->index.byte_offset;
+        if(offset + int64_t(drawIndexCount) * size <= cpu_idx->byte_size)
+        {
+          acc.indexSources->sources.push_back(
+              {.index_buffer = nullptr,
+               .indices = static_cast<const char*>(cpu_idx->raw_data.get()) + offset,
+               .serial = slab->serial,
+               .first_index = slab->index_slot.offset,
+               .index_count = drawIndexCount,
+               .vertex_count = (uint32_t)vc,
+               .index_size = size});
+          acc.indexSources->owners.push_back(cpu_idx->raw_data);
+        }
+      }
       acc.mixedTopologies |= !triangles;
       if(m_rtWanted)
       {
@@ -6807,6 +6833,25 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       g.buffers.push_back(
           {.data = ossia::geometry::cpu_buffer{
                std::shared_ptr<void>(list, list->data()), bytes}});
+    }
+
+    // Where the CPU has the indices of the draws: a raster that draws points
+    // lists the vertices from them (PointDraws). CPU-only, one per mesh.
+    if(auto& sources = acc.indexSources->sources; !sources.empty())
+    {
+      std::ranges::sort(sources, {}, &DrawIndexSource::first_index);
+      const auto repeated
+          = std::ranges::unique(sources, {}, &DrawIndexSource::first_index);
+      sources.erase(repeated.begin(), repeated.end());
+      for(auto& s : sources)
+        s.index_buffer = m_registry->meshStreamBuffer(Stream::Indices);
+      const int64_t bytes = int64_t(sources.size() * sizeof(DrawIndexSource));
+      g.auxiliary.push_back(
+          {.name = "draw_index_sources", .buffer = (int)g.buffers.size(),
+           .byte_offset = 0, .byte_size = bytes});
+      g.buffers.push_back(
+          {.data = ossia::geometry::cpu_buffer{
+               std::shared_ptr<void>(acc.indexSources, sources.data()), bytes}});
     }
 
     auto meshes = std::make_shared<ossia::mesh_list>();

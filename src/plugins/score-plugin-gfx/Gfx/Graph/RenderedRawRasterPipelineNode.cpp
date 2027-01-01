@@ -3007,6 +3007,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
     m_hasMRT = false;
   }
 
+  releasePointDraws();
   m_mesh = nullptr;
   m_meshbufs = {};
   m_blit.mesh = nullptr;
@@ -3541,6 +3542,7 @@ void RenderedRawRasterPipelineNode::update(
   // The draw commands or the pipelines are others than those it ran for.
   if(geometryChanged || mustRecreatePasses)
     m_countClampedFrame = -1;
+  updatePointDraws(renderer, res, geometryChanged || mustRecreatePasses);
 
   // The node's own targets have one size, whoever asks for the picture.
   QSize sz = renderer.renderSize(edge);
@@ -4666,6 +4668,108 @@ void RenderedRawRasterPipelineNode::drawTopologyRuns(
   }
 }
 
+void RenderedRawRasterPipelineNode::releasePointDraws()
+{
+  m_pointDraws.clear();
+  m_pointDrawsMade = false;
+  for(auto** buf : {&m_pointIndices, &m_pointCommands})
+    if(*buf)
+      std::exchange(*buf, nullptr)->deleteLater();
+}
+
+void RenderedRawRasterPipelineNode::updatePointDraws(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, bool changed)
+{
+  const auto* mesh = dynamic_cast<const CustomMesh*>(m_mesh);
+  const bool points = mesh && ossia::any_of(m_passes, [](const auto& pass) {
+    const auto* ps = pass.second.p.pipeline;
+    return ps && ps->topology() == QRhiGraphicsPipeline::Points;
+  });
+  if(!points)
+  {
+    releasePointDraws();
+    return;
+  }
+  if(!changed && m_pointDrawsMade)
+    return;
+  m_pointDrawsMade = true;
+  if(!m_pointDraws.update(mesh->meshList()))
+    return;
+
+  const auto upload = [&](QRhiBuffer*& buf, QRhiBuffer::UsageFlags usage,
+                          const char* name, const void* data, std::size_t bytes) {
+    if(!buf || buf->size() < bytes)
+    {
+      if(buf)
+        buf->deleteLater();
+      buf = renderer.state.rhi->newBuffer(QRhiBuffer::Static, usage, quint32(bytes));
+      buf->setName(name);
+      if(!buf->create())
+      {
+        delete std::exchange(buf, nullptr);
+        return;
+      }
+    }
+    res.uploadStaticBuffer(buf, 0, quint32(bytes), data);
+  };
+
+  const auto vertices = m_pointDraws.vertices();
+  if(vertices.empty())
+    return;
+  upload(
+      m_pointIndices, QRhiBuffer::IndexBuffer, "RawRaster::point_indices",
+      vertices.data(), vertices.size_bytes());
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  // Like the commands of the mesh, those of its points are in a buffer.
+  static_assert(
+      sizeof(ossia::geometry::draw_command) == MeshBuffers::indirect_record_stride);
+  if(const auto* draws = m_pointDraws.mesh(0);
+     draws && m_meshbufs.useIndirectDraw && m_meshbufs.gpuIndirectSupported)
+    upload(
+        m_pointCommands, QRhiBuffer::IndirectBuffer, "RawRaster::point_commands",
+        draws->commands.data(),
+        draws->commands.size() * sizeof(ossia::geometry::draw_command));
+#endif
+}
+
+void RenderedRawRasterPipelineNode::drawMesh(
+    const CustomMesh& mesh, std::size_t i, std::size_t base,
+    const QRhiGraphicsPipeline& pipeline, QRhiCommandBuffer& cb,
+    const FallbackBindingPlan& plan, DrawCommandRange range) const
+{
+  const auto* points = pipeline.topology() == QRhiGraphicsPipeline::Points && m_pointIndices
+                           ? m_pointDraws.mesh(i)
+                           : nullptr;
+  // Otherwise the GPU wrote the commands or their count.
+  const bool indirect = mesh.meshList().meshes[i].indirect_count.handle;
+  if(!points || (m_meshbufs.useIndirectDraw && !indirect)
+     || m_meshbufs.indirectCountBuffer)
+  {
+    mesh.drawSingleMesh(i, base, m_meshbufs, cb, plan, range);
+    return;
+  }
+
+  const DrawIndexOverride other{
+      .indices = m_pointIndices,
+      .commands = points->commands,
+      .indirect = indirect && i == 0 ? m_pointCommands : nullptr};
+  // In the order of the commands: the blended ones are sorted.
+  const auto& listed = points->listed;
+  const auto count = uint32_t(listed.size());
+  uint32_t c = std::min(range.first, count);
+  const uint32_t end = c + std::min(range.count, count - c);
+  while(c < end)
+  {
+    uint32_t next = c + 1;
+    while(next < end && listed[next] == listed[c])
+      next++;
+    mesh.drawSingleMesh(
+        i, base, m_meshbufs, cb, plan, {c, next - c}, listed[c] ? &other : nullptr);
+    c = next;
+  }
+}
+
 void RenderedRawRasterPipelineNode::drawWithPerMeshAuxRebind(
     QRhiGraphicsPipeline& pipeline, const QRhiViewport& viewport,
     QRhiShaderResourceBindings& srb, QRhiCommandBuffer& cb,
@@ -4784,34 +4888,27 @@ void RenderedRawRasterPipelineNode::drawWithPerMeshAuxRebind(
     {
       if(auto* blendPass = blendPassPipeline(pipeline))
       {
-        cm->drawSingleMesh(0, 0, m_meshbufs, cb, plan, {0, blended->first});
-        cm->drawSingleMesh(
-            0, 0, m_meshbufs, cb, plan, {blended->first + blended->count});
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, {0, blended->first});
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, {blended->first + blended->count});
         cb.setGraphicsPipeline(blendPass);
         cb.setViewport(viewport);
         cb.setShaderResources(&srb);
-        cm->drawSingleMesh(0, 0, m_meshbufs, cb, plan, *blended);
+        drawMesh(*cm, 0, 0, pipeline, cb, plan, *blended);
         return;
       }
     }
+    // With the plan: the pipeline was built for a compacted binding set,
+    // and/or the shader declared "REQUIRED: false" VERTEX_INPUTS whose
+    // semantics are missing from upstream geometry.
+    const auto& meshes = cm->meshList().meshes;
+    std::size_t base = 0;
+    for(std::size_t i = 0; i < meshes.size(); base += meshes[i].buffers.size(), ++i)
+      if(cm->subMeshLayoutMatchesFirst(i))
+        drawMesh(*cm, i, base, pipeline, cb, plan);
   }
-  if(m_mesh)
+  else if(m_mesh)
   {
-    // Plan-aware draw: the pipeline was built for a compacted binding
-    // set, and/or the shader declared "REQUIRED: false" VERTEX_INPUTS
-    // whose semantics are missing from upstream geometry. Plain
-    // pass-through otherwise (zero overhead when the plan is empty).
-    if(!plan.empty())
-    {
-      if(auto* cm2 = dynamic_cast<const CustomMesh*>(m_mesh))
-        cm2->drawWithFallbackBindings(m_meshbufs, cb, plan);
-      else
-        m_mesh->draw(m_meshbufs, cb);
-    }
-    else
-    {
-      m_mesh->draw(m_meshbufs, cb);
-    }
+    m_mesh->draw(m_meshbufs, cb);
   }
 }
 

@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
 
+#include <Gfx/Graph/CustomMesh.hpp>
+#include <Gfx/Graph/GeometryTopology.hpp>
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/IndirectCountClamp.hpp>
 #include <Gfx/Graph/InputTextureIdentity.hpp>
@@ -162,6 +164,22 @@ private:
       const CustomMesh& mesh, QRhiGraphicsPipeline& pipeline,
       const QRhiViewport& viewport, QRhiShaderResourceBindings& srb,
       QRhiCommandBuffer& cb, const FallbackBindingPlan& plan);
+
+  // A mesh of triangles or lines drawn as points: each vertex of a draw once,
+  // in place of once per index (PointDraws). Nothing is made until a pipeline
+  // draws points.
+  void updatePointDraws(RenderList& renderer, QRhiResourceUpdateBatch& res, bool changed);
+  void releasePointDraws();
+  // drawSingleMesh(i, base, ...), with the lists of m_pointDraws for the
+  // commands that have one when `pipeline` draws points.
+  void drawMesh(
+      const CustomMesh& mesh, std::size_t i, std::size_t base,
+      const QRhiGraphicsPipeline& pipeline, QRhiCommandBuffer& cb,
+      const FallbackBindingPlan& plan, DrawCommandRange range = {}) const;
+  PointDraws m_pointDraws;
+  bool m_pointDrawsMade{};
+  QRhiBuffer* m_pointIndices{};
+  QRhiBuffer* m_pointCommands{};
 
   // `pipeline` without depth write, for the alpha-blended draws; created on
   // first use, null when `pipeline` does not both blend and write depth.

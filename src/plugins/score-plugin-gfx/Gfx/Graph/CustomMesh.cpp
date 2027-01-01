@@ -678,7 +678,7 @@ std::optional<CustomMesh::CommandRange> CustomMesh::blendCommandRange() const no
 bool CustomMesh::drawSingleMesh(
     std::size_t mesh_index, std::size_t base, const MeshBuffers& bufs,
     QRhiCommandBuffer& cb, const FallbackBindingPlan& plan,
-    CommandRange range) const noexcept
+    CommandRange range, const DrawIndexOverride* other) const noexcept
 {
   if(mesh_index >= geom.meshes.size())
     return false;
@@ -736,12 +736,18 @@ bool CustomMesh::drawSingleMesh(
     auto buf = bufs.buffers[flat_idx].handle;
     if(RenderList::isRetiringBuffer(buf))
       return false;
-    idxBuf = buf;
-    idxOffset = g.index.byte_offset;
-    if(g.index.format == decltype(g.index)::uint16)
-      idxFmt = QRhiCommandBuffer::IndexUInt16;
-    cb.setVertexInput(
-        0, (int)total, draw_inputs.data(), buf, g.index.byte_offset, idxFmt);
+    if(other)
+    {
+      idxBuf = other->indices;
+    }
+    else
+    {
+      idxBuf = buf;
+      idxOffset = g.index.byte_offset;
+      if(g.index.format == decltype(g.index)::uint16)
+        idxFmt = QRhiCommandBuffer::IndexUInt16;
+    }
+    cb.setVertexInput(0, (int)total, draw_inputs.data(), idxBuf, idxOffset, idxFmt);
   }
   else
   {
@@ -783,9 +789,15 @@ bool CustomMesh::drawSingleMesh(
   // separate indirect-cmd list. Same rule for `cpu_draw_commands`.
   QRhiBuffer* effIndirectBuf = bufs.indirectDrawBuffer;
   quint32     effIndirectCount = bufs.indirectDrawCount;
-  const auto* effCpuCmds = &bufs.cpuDrawCommands;
-  std::decay_t<decltype(bufs.cpuDrawCommands)> perMeshCmds;
-  if(auto* h = static_cast<QRhiBuffer*>(g.indirect_count.handle))
+  quint32     effIndirectOffset = bufs.indirectDrawOffset;
+  std::span<const ossia::geometry::draw_command> effCpuCmds = bufs.cpuDrawCommands;
+  if(other)
+  {
+    effIndirectBuf = other->indirect;
+    effIndirectCount = (quint32)other->commands.size();
+    effIndirectOffset = 0;
+  }
+  else if(auto* h = static_cast<QRhiBuffer*>(g.indirect_count.handle))
   {
     effIndirectBuf = h;
     effIndirectCount
@@ -800,11 +812,10 @@ bool CustomMesh::drawSingleMesh(
          || RenderList::isRetiringBuffer(bufs.indirectCountBuffer)))
     return false;
 
-  if(!g.cpu_draw_commands.empty())
-  {
-    perMeshCmds.assign(g.cpu_draw_commands.begin(), g.cpu_draw_commands.end());
-    effCpuCmds = &perMeshCmds;
-  }
+  if(other)
+    effCpuCmds = other->commands;
+  else if(!g.cpu_draw_commands.empty())
+    effCpuCmds = g.cpu_draw_commands;
 
   // Multi-draw indirect: runtime capability check, not compile-time.
   // Only meaningful for single-sub-mesh MDI-mode geometries.
@@ -813,7 +824,7 @@ bool CustomMesh::drawSingleMesh(
   // (shader board P05). Without this the whole index range was drawn at
   // base vertex 0.
   const bool gpuCommands = bufs.useIndirectDraw && effIndirectBuf;
-  if(gpuCommands || !g.cpu_draw_commands.empty())
+  if(gpuCommands || other || !g.cpu_draw_commands.empty())
   {
     if(gpuCommands)
     {
@@ -847,7 +858,7 @@ bool CustomMesh::drawSingleMesh(
         // count buffer it was clamped with.
         const bool clamped = bufs.clampedIndirectBuffer
                              && effIndirectBuf == bufs.indirectDrawBuffer;
-        const quint32 cmdOffset = clamped ? 0 : bufs.indirectDrawOffset;
+        const quint32 cmdOffset = clamped ? 0 : effIndirectOffset;
         if(clamped)
           effIndirectBuf = bufs.clampedIndirectBuffer;
         if(!bufs.gpuIndirectMultiSupported && cmdCount > 1)
@@ -882,7 +893,7 @@ bool CustomMesh::drawSingleMesh(
     // baseVertex so each sub-draw gets its own per-draw data via
     // gl_BaseInstance. Commands come from either the producer
     // (ScenePreprocessor) or GPU readback (CSF).
-    if(!effCpuCmds->empty())
+    if(!effCpuCmds.empty())
     {
       const bool indexed = (g.index.buffer >= 0);
 
@@ -912,12 +923,12 @@ bool CustomMesh::drawSingleMesh(
       bool rebound = false;
 
       int skipped = 0;
-      const std::size_t cpuFirst = std::min<std::size_t>(range.first, effCpuCmds->size());
+      const std::size_t cpuFirst = std::min<std::size_t>(range.first, effCpuCmds.size());
       const std::size_t cpuEnd
-          = cpuFirst + std::min<std::size_t>(range.count, effCpuCmds->size() - cpuFirst);
+          = cpuFirst + std::min<std::size_t>(range.count, effCpuCmds.size() - cpuFirst);
       for(std::size_t c = cpuFirst; c < cpuEnd; ++c)
       {
-        const auto& cmd = (*effCpuCmds)[c];
+        const auto& cmd = effCpuCmds[c];
         if(!drawCommandPaints(cmd))
         {
           ++skipped; // dead slot; see drawCommandPaints

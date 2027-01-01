@@ -11,9 +11,11 @@
 //
 // The geometry is placed in pixels of the 64 x 64 target and counted: a point
 // of size 1 is one pixel, a line of 16 pixels is 16.
+#include "GfxMeshListSource.hpp"
 #include "GfxSceneSource.hpp"
 
 #include <Gfx/Graph/FlattenedSceneFilterNode.hpp>
+#include <Gfx/Graph/GeometryTopology.hpp>
 #include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
 #include <score_test/Gfx.hpp>
@@ -807,4 +809,262 @@ TEST_CASE(
     }
   CHECK(both == 32 * 32);
   CHECK(one == 0);
+}
+
+namespace
+{
+constexpr const char* kAddedPoints = R"(, "TOPOLOGY": "points",
+  "DEPTH_COMPARE": "always", "BLEND": { "ENABLE": true,
+  "SRC_COLOR": "one", "DST_COLOR": "one", "OP_COLOR": "add",
+  "SRC_ALPHA": "one", "DST_ALPHA": "one", "OP_ALPHA": "add" })";
+
+// Pixels by how many times a fifth of red, green or blue was added to them.
+struct Added
+{
+  int once{}, more{};
+};
+std::array<Added, 3> added(const ReadbackImage& img)
+{
+  std::array<Added, 3> n{};
+  for(int y = 0; y < img.height; ++y)
+    for(int x = 0; x < img.width; ++x)
+      for(int c = 0; c < 3; ++c)
+      {
+        const int v = img.at(x, y)[c];
+        n[c].once += v > 40 && v < 62;
+        n[c].more += v >= 62;
+      }
+  return n;
+}
+}
+
+// A vertex of a mesh is in several triangles: as points, it was drawn once for
+// each of them.
+TEST_CASE(
+    "a mesh drawn as points draws each vertex once", "[gfx][scene][topology][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool cpuDraws = GENERATE(false, true);
+  CAPTURE(backend_name(api), cpuDraws);
+  const CpuDraws env{cpuDraws};
+
+  const bool blended = GENERATE(false, true);
+  CAPTURE(blended);
+  const auto red = material({0.2f, 0, 0, 1}, 0x51);
+  const auto green = material({0, 0.2f, 0, 1}, 0x52, blended);
+  const auto blue = material({0, 0, 0.2f, 1}, 0x53);
+  const std::vector<uint32_t> quadIndices{0, 1, 2, 0, 2, 3};
+  const auto quad = mesh(
+      Topology::triangles, {{4, 4}, {20, 4}, {20, 20}, {4, 20}}, 0x61, red, quadIndices);
+  // Its second vertex is in no triangle.
+  const auto gap = mesh(
+      Topology::triangles, {{40, 4}, {48, 12}, {56, 4}, {56, 20}, {40, 20}}, 0x62, green,
+      {4, 3, 2, 4, 2, 0});
+  // No vertex of it is in two triangles.
+  const auto single = mesh(
+      Topology::triangles, {{4, 40}, {20, 40}, {4, 56}}, 0x63, blue, {0, 1, 2});
+  const auto world = sceneOf({quad, gap, single}, {red, green, blue});
+
+  const auto check = [](const ReadbackImage& img, int r, int g, int b) {
+    const auto n = added(img);
+    CHECK(n[0].once == r);
+    CHECK(n[1].once == g);
+    CHECK(n[2].once == b);
+    CHECK(n[0].more + n[1].more + n[2].more == 0);
+  };
+
+  SECTION("the draws of a scene")
+  {
+    const auto r = render(api, {world}, {.state = kAddedPoints});
+    require(r, api);
+    check(r.img[0], 4, 4, 3);
+  }
+  SECTION("another scene, then the first one")
+  {
+    const auto other = sceneOf({single, gap}, {red, green, blue}, 2);
+    const auto again = sceneOf({quad, gap, single}, {red, green, blue}, 3);
+    const auto r = render(api, {world, other, again}, {.state = kAddedPoints});
+    require(r, api, 3);
+    check(r.img[0], 4, 4, 3);
+    check(r.img[1], 0, 4, 3);
+    check(r.img[2], 4, 4, 3);
+  }
+  SECTION("instances of a mesh")
+  {
+    auto group = std::make_shared<ossia::instance_component>();
+    group->prototype = quad;
+    group->instance_count = 3;
+    group->transform_type = ossia::instance_component::transform_format::translation;
+    const float step = 4.f / (kSize / 2);
+    group->instance_transforms = scene::cpu_buffer(
+        {0, 0, 0, step, 0, 0, 0, step, 0}, ossia::buffer_data::usage::storage_buffer);
+    group->dirty_index = 1;
+    const auto r = render(
+        api,
+        {sceneOf({ossia::instance_component_ptr(group), gap}, {red, green})},
+        {.state = kAddedPoints});
+    require(r, api);
+    check(r.img[0], 12, 4, 0);
+  }
+  SECTION("some draws of a scene")
+  {
+    const auto points = mesh(Topology::points, {{8, 8}}, 0x64, blue);
+    const auto r = render(
+        api, {sceneOf({points, gap, quad}, {red, green, blue})},
+        {.state = kAddedPoints,
+         .filterMode = 10,
+         .filterMatch = int(ossia::geometry::triangles)});
+    require(r, api);
+    check(r.img[0], 4, 4, 0);
+  }
+  SECTION("after a compute shader that leaves the draws alone")
+  {
+    const auto r
+        = render(api, {world}, {.state = kAddedPoints, .csf = declares("")});
+    requireCompute(r, api);
+    check(r.img[0], 4, 4, 3);
+  }
+}
+
+TEST_CASE(
+    "the commands a compute shader writes are drawn as points as they are",
+    "[gfx][scene][topology][points][csf]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const auto red = material({0.2f, 0, 0, 1}, 0x51);
+  const auto quad = mesh(
+      Topology::triangles, {{4, 4}, {20, 4}, {20, 20}, {4, 20}}, 0x61, red,
+      {0, 1, 2, 0, 2, 3});
+  const auto r = render(
+      api, {sceneOf({quad}, {red})}, {.state = kAddedPoints, .csf = kSplit});
+  requireCompute(r, api);
+  const auto n = added(r.img[0]);
+  CHECK(n[0].once == 2);
+  CHECK(n[0].more == 2);
+}
+
+// Without a Scene Preprocessor. Indices in a GPU buffer stay as they are: the
+// CPU does not have them.
+TEST_CASE(
+    "the meshes of a geometry drawn as points draw each vertex once",
+    "[gfx][topology][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool gpu = GENERATE(false, true);
+  CAPTURE(backend_name(api), gpu);
+
+  const auto source = [](const std::vector<Pixel>& at, std::vector<uint32_t> index) {
+    SourceMesh m;
+    for(const auto& p : at)
+      m.data.insert(m.data.end(), {ndc(p.x), ndc(p.y), 0.5f});
+    m.vertices = int(at.size());
+    m.stride = 12;
+    m.attributes.push_back(
+        {ossia::attribute_semantic::position, ossia::geometry::attribute::float3, 0});
+    m.index = std::move(index);
+    m.topology = ossia::geometry::triangles;
+    return m;
+  };
+  const std::vector<SourceMesh> meshes{
+      source({{4, 4}, {20, 4}, {20, 20}, {4, 20}}, {0, 1, 2, 0, 2, 3}),
+      source({{40, 4}, {56, 4}, {40, 20}}, {0, 1, 2}),
+      source({{4, 40}, {20, 40}, {20, 56}, {4, 56}}, {2, 1, 0, 2, 0, 3})};
+
+  Result r;
+  QTemporaryDir dir;
+  const QString vs = writeText(dir, "points.vert", R"(void main()
+{
+  isf_vertShaderInit();
+  gl_Position = clipSpaceCorrMatrix * vec4(position, 1.0);
+  isf_vertShaderFinish();
+}
+)");
+  const QString fs = writeText(
+      dir, "points.frag", std::string{R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [ { "TYPE": "vec3", "NAME": "position" } ],
+  "VERTEX_OUTPUTS": [],
+  "FRAGMENT_INPUTS": [],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "PIPELINE_STATE": { "CULL_MODE": "none", "DEPTH_TEST": false, "DEPTH_WRITE": false)"}
+          + kAddedPoints + R"( }
+}*/
+void main() { isf_FragColor = vec4(0.2, 0.0, 0.0, 1.0); }
+)");
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int src = p.addNode(std::make_unique<MeshListSourceNode>(meshes, gpu));
+    const int raster = p.addRaster(vs, fs);
+    if(src < 0 || raster < 0)
+    {
+      r.err = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeGeometryOut(src, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    r.img.push_back(p.readback(sink));
+  });
+  require(r, api);
+  const auto n = added(r.img[0]);
+  CHECK(n[0].once == (gpu ? 7 : 11));
+  CHECK(n[0].more == (gpu ? 4 : 0));
+}
+
+TEST_CASE("the vertices of a mesh are listed once, in the order of its indices",
+          "[gfx][topology][points]")
+{
+  using G = ossia::geometry;
+  const auto meshOf = [](auto indices, int vertices, int64_t offset = 0) {
+    using T = typename decltype(indices)::value_type;
+    auto owned = std::make_shared<decltype(indices)>(std::move(indices));
+    G g;
+    g.topology = G::triangles;
+    g.vertices = vertices;
+    g.indices = int(owned->size() - offset / sizeof(T));
+    g.instances = 2;
+    g.buffers.push_back(
+        {.data = G::cpu_buffer{
+             std::shared_ptr<void>(owned, owned->data()),
+             int64_t(owned->size() * sizeof(T))}});
+    g.index.buffer = 0;
+    g.index.byte_offset = offset;
+    g.index.format
+        = sizeof(T) == 2 ? decltype(g.index)::uint16 : decltype(g.index)::uint32;
+    return g;
+  };
+  const auto list = [](const G& a) {
+    ossia::mesh_list l;
+    l.meshes.push_back(a);
+    return l;
+  };
+  using Vertices = std::vector<uint32_t>;
+  const auto vertices = [](const score::gfx::PointDraws& p) {
+    return Vertices(p.vertices().begin(), p.vertices().end());
+  };
+  score::gfx::PointDraws points;
+
+  CHECK(points.update(list(meshOf(Vertices{3, 0, 4, 3, 4, 1}, 5))));
+  CHECK(vertices(points) == Vertices{3, 0, 4, 1});
+  REQUIRE(points.mesh(0));
+  CHECK(points.mesh(0)->commands[0].index_or_vertex_count == 4);
+  CHECK(points.mesh(0)->commands[0].instance_count == 2);
+
+  CHECK(points.update(list(meshOf(std::vector<uint16_t>{9, 2, 1, 2, 0}, 3, 2))));
+  CHECK(vertices(points) == Vertices{2, 1, 0});
+
+  // Nothing repeats; an index that names no vertex.
+  CHECK(points.update(list(meshOf(Vertices{2, 1, 0}, 3))));
+  CHECK_FALSE(points.mesh(0));
+  CHECK_FALSE(points.update(list(meshOf(Vertices{0, 1, 3, 0}, 3))));
+  CHECK_FALSE(points.mesh(0));
 }

@@ -38,6 +38,15 @@ struct DrawTopologyRun
   QRhiGraphicsPipeline::Topology topology{QRhiGraphicsPipeline::Triangles};
 };
 
+//! Draw commands and uint32 indices to draw a mesh with in place of its own.
+struct DrawIndexOverride
+{
+  QRhiBuffer* indices{};
+  std::span<const ossia::geometry::draw_command> commands;
+  //! `commands` in a buffer, for the meshes whose commands are in one.
+  QRhiBuffer* indirect{};
+};
+
 class CustomMesh : public score::gfx::Mesh
 {
   ossia::mesh_list geom;
@@ -131,12 +140,14 @@ public:
   // is what the pipeline builders that do not emit a plan expect.
   //
   // `range` restricts an indirect draw to some of its commands.
+  //
+  // `other`: commands and indices that replace those of the mesh.
   using CommandRange = DrawCommandRange;
   bool drawSingleMesh(
       std::size_t mesh_index, std::size_t buffer_offset,
       const MeshBuffers& bufs, QRhiCommandBuffer& cb,
       const FallbackBindingPlan& plan = {},
-      CommandRange range = {}) const noexcept;
+      CommandRange range = {}, const DrawIndexOverride* other = nullptr) const noexcept;
 
   //! The commands of the alpha-blended draws in a single-mesh indirect draw,
   //! from the ScenePreprocessor's _blend_draw_cmds auxiliary; empty without.
