@@ -247,6 +247,8 @@ int EditJsContext::addScene(QObject* obj, QJSValue scene, double index)
     return -1;
   obj = unwrap(obj);
   auto itv = require<Scenario::IntervalModel>(obj, "addScene", "an interval");
+  if(itv)
+    itv = const_cast<Scenario::IntervalModel*>(&Scenario::sceneLevel(*itv));
   auto doc = ctx();
   if(!itv || !doc)
     return -1;
@@ -266,6 +268,48 @@ int EditJsContext::addScene(QObject* obj, QJSValue scene, double index)
     return -1;
   }
   return itv->scenes()->indexOf(id);
+}
+
+QString EditJsContext::sceneLevel(QObject* obj)
+{
+  obj = unwrap(obj);
+  const auto itv = require<Scenario::IntervalModel>(obj, "sceneLevel", "an interval");
+  if(!itv)
+    return {};
+  switch(itv->sceneLevel())
+  {
+    case Scenario::SceneLevel::Parent:
+      return QStringLiteral("parent");
+    case Scenario::SceneLevel::Own:
+      return QStringLiteral("own");
+    case Scenario::SceneLevel::None:
+      return QStringLiteral("none");
+  }
+  return {};
+}
+
+void EditJsContext::setSceneLevel(QObject* obj, QString level)
+{
+  using enum Scenario::SceneLevel;
+  obj = unwrap(obj);
+  const auto itv = require<Scenario::IntervalModel>(obj, "setSceneLevel", "an interval");
+  auto doc = ctx();
+  if(!itv || !doc)
+    return;
+  const auto to = level == u"parent" ? std::optional{Parent}
+                  : level == u"own"  ? std::optional{Own}
+                  : level == u"none" ? std::optional{None}
+                                     : std::nullopt;
+  if(!to)
+    return raise(
+        QStringLiteral("Editor.setSceneLevel: parent, own or none, not \"%1\"").arg(level));
+  if(itv->graphal())
+    return raise(QStringLiteral("Editor.setSceneLevel: %1 has no scenes")
+                     .arg(describeObject(itv)));
+  if(*to == itv->sceneLevel())
+    return;
+  auto [m, _] = macro(*doc);
+  submit(*m, new Scenario::Command::SetSceneLevel{*itv, *to});
 }
 
 void EditJsContext::removeScene(QObject* obj, QJSValue scene)

@@ -2032,6 +2032,7 @@ TEST_CASE("What cannot start is not shown as waiting", "[js][clips][scenes]")
 var s = Score.createProcess(box, "Scenario", "");
 var inner = Score.createIntervalAfter(Score.startState(s), "200ms", 0.1);
 Score.setName(inner, "Inner");
+Score.setSceneLevel(inner, "own");
 Score.addScene(inner, "One");
 )JS");
     Scenario::IntervalModel* inner{};

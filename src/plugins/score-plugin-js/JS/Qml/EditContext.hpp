@@ -1019,8 +1019,16 @@ public:
   //! interval, else a rate and milliseconds.
   QVariantList scenes(QObject* interval);
   W_SLOT(scenes)
-  //! Gives scenes to an interval. Returns the index of the new one. Undoable,
-  //! as what follows.
+  //! Which scenes an interval plays, and so what is inside: "parent", those of the closest
+  //! interval around it that does not say "parent"; "own", its own; "none".
+  QString sceneLevel(QObject* interval);
+  W_SLOT(sceneLevel)
+  //! Undoable. With "own", the interval gets back the scenes it had, else a copy of those it
+  //! played.
+  void setSceneLevel(QObject* interval, QString level);
+  W_SLOT(setSceneLevel)
+  //! Adds a scene to those that an interval plays, or to itself if there are none around.
+  //! Returns the index of the new one. Undoable, as what follows.
   int addScene(QObject* interval, QJSValue scene, double index);
   W_SLOT(addScene, (QObject*, QJSValue, double))
   int addScene(QObject* interval, QJSValue scene)
