@@ -27,6 +27,7 @@ void RecordTakeHostMenu::setupMenu(
   target.box = const_cast<Scenario::IntervalModel*>(box);
   target.host = &host;
   target.point.date = date;
+  target.dated = true;
   target.selection = selection;
   addRecordEntries(menu, *plug, ctx, target);
 }

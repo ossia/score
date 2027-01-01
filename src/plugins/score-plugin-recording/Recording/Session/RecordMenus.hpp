@@ -45,8 +45,8 @@ struct RecordMenuSources
   bool passes{true};
   //! One take of a number of bars placed as a loop (not for video)
   bool loops{true};
-  //! Addresses into a new box of a scenario: playback always starts where
-  //! the box goes, whatever Play from here says
+  //! The menu was opened at a date: a stopped playback always starts there,
+  //! whatever Play from here says
   bool playsHere{false};
   //! The takes go in a new box made for them, from where they were played:
   //! where played and at its start are the same
@@ -64,6 +64,8 @@ struct RecordMenuTarget
   const Scenario::StateModel* after{};
   Scenario::ProcessModel* scenario{};
   Scenario::Point point{};
+  //! `point` is where the menu was opened: a stopped playback starts there
+  bool dated{};
   //! In the node view of `box`: where the take's node goes
   std::optional<QPointF> nodePosition;
   //! What is recorded, when opening the menu changed what is selected

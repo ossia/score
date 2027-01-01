@@ -603,7 +603,9 @@ std::optional<TimeVal> RecordSession::playFromDate() const
       if(const auto* box = Scenario::closestParentInterval(host->parent()))
         return playbackDate(box, m_options.takesDate);
     if(const auto* box = m_options.takesInto.data())
-      return boxDate(*box);
+      return m_options.takesDate > TimeVal::zero()
+                 ? playbackDate(box, m_options.takesDate)
+                 : boxDate(*box);
     if(const auto* st = m_options.takesAfter.data())
     {
       if(const auto* scenario = qobject_cast<const Scenario::ProcessModel*>(st->parent()))

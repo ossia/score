@@ -601,12 +601,12 @@ void addRecordChoices(
 
     for(auto& [t, get] : toggles)
       t->setChecked(get());
-    // Into a new box of a scenario, addresses always start playback there
+    // Opened at a date, a stopped playback always starts there
     if(sources.playsHere)
     {
       here->setEnabled(false);
       here->setChecked(true);
-      here->setToolTip(QObject::tr("Recorded into a new box here: playback starts here"));
+      here->setToolTip(QObject::tr("Playback starts where the menu was opened"));
     }
     for(std::size_t i = 0; i < intoButtons.size(); i++)
       intoButtons[i]->setChecked(int(i) == *into);
@@ -643,7 +643,8 @@ using AddressRecorder = std::function<void(AddressPlacement, RecordOptions)>;
 //! notes, sound and video inputs as files), and the same with values as messages
 void addAddressTiming(
     QMenu& sub, QMenu& root, ApplicationPlugin& plug, AddressKinds kinds,
-    AddressRecorder rec, const QString& section = {}, bool playsHere = false)
+    AddressRecorder rec, const QString& section = {}, bool playsHere = false,
+    bool ownBox = false)
 {
   // Sounds, notes and the automations of numbers are placed as ports'
   // takes, in passes or loops; messages as long as they were recorded
@@ -651,7 +652,7 @@ void addAddressTiming(
       .events = kinds.values || kinds.midi,
       .notes = kinds.midi && !kinds.values,
       .playsHere = playsHere,
-      .ownBox = playsHere};
+      .ownBox = ownBox};
   std::vector<RecordInto> intos;
   if(kinds.values)
     intos = {
@@ -800,6 +801,7 @@ RecordMenuTarget targetAt(const Scenario::ScenarioPresenter& pres, QPointF scene
   target.point = pres.toScenarioPoint(pres.view().mapFromScene(scenePoint));
   target.point.date = std::max(target.point.date, TimeVal::zero());
   target.point.y = std::clamp(target.point.y, 0., 1.);
+  target.dated = true;
   target.after = Scenario::startStateAt(pres, scenePoint);
   if(!target.after)
     target.box = const_cast<Scenario::IntervalModel*>(Scenario::boxAt(pres, scenePoint));
@@ -826,6 +828,12 @@ void addRecordEntries(
     sub->addAction(QObject::tr("Recording in another document"))->setEnabled(false);
     return;
   }
+
+  // In the time of what the takes go in
+  const TimeVal date = target.box && !target.host
+                           ? std::max(TimeVal::zero(), target.point.date - target.box->date())
+                           : target.point.date;
+  const bool dated = target.dated;
 
   // What is recorded is named on a line of its own, its choices under it:
   // the processes selected, else those armed (what the Record button
@@ -882,7 +890,6 @@ void addRecordEntries(
           = !target.box && !target.after ? target.scenario : nullptr;
       const QPointer<const Process::ProcessModel> host = target.host;
       const double y = target.point.y;
-      const TimeVal date = target.point.date;
       const auto selection = target.selection;
       addRecordChoices(
           *sub, menu, plug,
@@ -895,9 +902,14 @@ void addRecordEntries(
         opt.takesIn = in;
         opt.takesY = y;
         opt.takesDate = date;
+        opt.playFromHere |= dated;
         pplug->recordSelection(*pctx, pos, opt, selection ? &*selection : nullptr);
       },
-          {.events = midi, .notes = true, .ownBox = !target.box || target.host}, {},
+          {.events = midi,
+           .notes = true,
+           .playsHere = dated,
+           .ownBox = !target.box || target.host},
+          {},
           QStringLiteral("processes"));
     }
   }
@@ -929,13 +941,15 @@ void addRecordEntries(
         if(hasHost && !host)
           return;
         opt.takesHost = host;
-        if(host)
-          opt.takesDate = pt.date;
+        opt.takesDate = date;
+        opt.playFromHere |= dated;
+        if(!host)
+          opt.takesInto = box;
         if(box)
           pplug->recordAddressesInto(*box, addresses, placement, pos, opt);
         else if(scenario && (!hasAfter || after))
           pplug->recordAddresses(*scenario, pt, addresses, placement, opt, after.data());
-      }, QStringLiteral("addresses"), !target.box);
+      }, QStringLiteral("addresses"), dated, !target.box || target.host);
     }
   }
 
