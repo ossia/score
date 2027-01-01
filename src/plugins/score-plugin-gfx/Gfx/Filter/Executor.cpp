@@ -88,6 +88,7 @@ void ProcessExecutorComponent::on_shaderChanged()
   commands.push_back([n, shader = std::make_unique<ProcessedProgram>(shader)] {
     n->set_script(shader->descriptor, shader->vertex, shader->fragment);
   });
+  commands.push_back(publishNodeId(*this, n));
 
   // 3. Register the inlets / outlets
   for(std::size_t i = 0; i < inls.size(); i++)

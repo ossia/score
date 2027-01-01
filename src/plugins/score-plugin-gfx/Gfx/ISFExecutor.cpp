@@ -138,6 +138,7 @@ void ISFExecutorComponent::on_shaderChanged(const Gfx::ProcessedProgram& shader)
         shader->descriptor, shader->vertex, shader->fragment, shader->file,
         std::move(refused));
   });
+  commands.push_back(publishNodeId(*this, n));
 
   // 3. Register the inlets / outlets
   for(std::size_t i = 0; i < inls.size(); i++)
@@ -173,6 +174,7 @@ void ISFExecutorComponent::on_shaderChanged(
       [n, shader = std::move(shader), desc = std::make_unique<isf::descriptor>(desc)] {
     n->set_script(*desc, shader);
   });
+  commands.push_back(publishNodeId(*this, n));
 
   // 3. Register the inlets / outlets
   for(std::size_t i = 0; i < inls.size(); i++)
