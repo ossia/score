@@ -310,6 +310,44 @@ TEST_CASE("a volume given up between two grids is not a volume", "[threedim][vdb
   CHECK(parts == 0);
 }
 
+// Parses nothing: a scene that says it takes 3 GiB, as a compressed file does
+// once it is decoded.
+static std::atomic<int> heavy_parses{0};
+static std::shared_ptr<const ossia::scene_state> parseHeavy(const halp::text_file_view&)
+{
+  heavy_parses++;
+  ossia::buffer_data data;
+  data.data = std::make_shared<const int>(0);
+  data.byte_size = int64_t(3) << 30;
+  auto buffer = std::make_shared<ossia::buffer_resource>();
+  buffer->resource = std::move(data);
+  auto volume = std::make_shared<ossia::volume_component>();
+  volume->grids.emplace_back();
+  volume->grids.back().data = std::move(buffer);
+  auto node = std::make_shared<ossia::scene_node>();
+  node->children = std::make_shared<const std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{ossia::volume_component_ptr{std::move(volume)}});
+  auto scene = std::make_shared<ossia::scene_state>();
+  scene->roots = std::make_shared<const std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{std::move(node)});
+  return scene;
+}
+
+TEST_CASE("an asset counts for what it decodes to in the recent ones", "[threedim][asset_loader]")
+{
+  Threedim::AssetLoaderRegistry::register_parser("heavytest", &parseHeavy);
+  // Over the 2 GiB of all that is kept, in a file of a few bytes.
+  AssetLoader loader;
+  for(int i = 0; i < 2; i++)
+  {
+    auto apply = open("heavy", "/no/such/folder/a.heavytest");
+    REQUIRE(apply);
+    apply(loader);
+    REQUIRE(volumeOf(loader.m_parsed_state));
+  }
+  CHECK(heavy_parses == 2);
+}
+
 TEST_CASE("a file is parsed once for all that show it, and weighs what it decodes to", "[threedim][vdb][asset_loader]")
 {
   const std::string path = std::string(THREEDIM_TEST_DIR) + "/vdb-fog-blosc.nvdb";

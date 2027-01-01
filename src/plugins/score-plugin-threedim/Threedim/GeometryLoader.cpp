@@ -300,9 +300,10 @@ std::function<void(GeometryLoader&)> GeometryLoader::ins::geom_t::process(file_t
 
   auto upload = [&](auto&& mesh, auto&& buf) {
     deriveMissingNormals(mesh, buf);
+    const std::size_t bytes = buf.size() * sizeof(float);
     geometryCache().store(
         std::move(cacheKey),
-        std::make_shared<const ParsedGeometry>(ParsedGeometry{mesh, buf}));
+        std::make_shared<const ParsedGeometry>(ParsedGeometry{mesh, buf}), bytes);
     return [mesh = std::move(mesh), buf = std::move(buf)](GeometryLoader& o) mutable {
       std::swap(o.meshinfo, mesh);
       std::swap(o.complete, buf);

@@ -317,6 +317,10 @@ bool isVolumeFile(std::string_view fname) noexcept
   return hasSuffixCI(fname, "vdb") || hasSuffixCI(fname, "nvdb");
 }
 
+// What the scene takes in memory: its buffers are what a compressed file is
+// many times smaller than; for the rest, the size of the file stands for it.
+uint64_t sceneBytes(const ossia::scene_state& scene, uint64_t file_size);
+
 // See RecentParseCache: undo/redo storms re-run the file port.
 std::shared_ptr<const ossia::scene_state>
 cachedParseAsset(const halp::text_file_view& tv, bool& dispatched)
@@ -331,7 +335,10 @@ cachedParseAsset(const halp::text_file_view& tv, bool& dispatched)
 
   auto loaded = parseAsset(tv, dispatched);
   if(loaded)
-    cache.store(std::move(key), loaded);
+  {
+    const uint64_t bytes = sceneBytes(*loaded, key.size);
+    cache.store(std::move(key), loaded, bytes);
+  }
   return loaded;
 }
 
@@ -404,14 +411,14 @@ void forEachBuffer(const ossia::scene_state& scene, F f)
       forEachBuffer(*root, once);
 }
 
-uint64_t bufferBytes(const ossia::scene_state& scene)
+uint64_t sceneBytes(const ossia::scene_state& scene, uint64_t file_size)
 {
   uint64_t bytes = 0;
   forEachBuffer(scene, [&](const ossia::buffer_resource& buffer) {
     if(const auto* cpu = ossia::get_if<ossia::buffer_data>(&buffer.resource))
       bytes += uint64_t(std::max<int64_t>(cpu->byte_size, 0));
   });
-  return bytes;
+  return std::max(bytes, file_size);
 }
 
 // Giving a gigabyte back to the system takes tens of milliseconds, and it is
@@ -515,9 +522,7 @@ loaded_asset loadAssetFile(
   }
 
   if(out.scene)
-    // The buffers are what a compressed file is many times smaller than; for
-    // the rest, the size of the file stands for it.
-    out.bytes = std::max<uint64_t>(bufferBytes(*out.scene), key.size);
+    out.bytes = sceneBytes(*out.scene, key.size);
   else if(lim.stopped())
     out.problems.clear();
   else if(out.problems.empty())

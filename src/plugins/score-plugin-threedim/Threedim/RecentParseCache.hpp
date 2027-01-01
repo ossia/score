@@ -139,13 +139,6 @@ public:
       State::arm(m_state);
   }
 
-  // For a result about as large as its file.
-  void store(Key k, std::shared_ptr<const T> data)
-  {
-    const std::size_t bytes = k.size;
-    store(std::move(k), std::move(data), bytes);
-  }
-
   // Drops what was not used for the lifetime of an entry before `now`.
   void expire(clock::time_point now) { m_state->expire(now); }
 
