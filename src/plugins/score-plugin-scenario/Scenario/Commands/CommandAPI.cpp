@@ -227,7 +227,7 @@ Process::ProcessModel*
 Macro::loadProcess(const IntervalModel& interval, const rapidjson::Value& procdata)
 {
   auto process_cmd
-      = new LoadOnlyLayerInInterval{interval, getStrongId(interval.processes), procdata};
+      = new LoadOnlyLayerInInterval{interval, Process::newProcessId(interval.processes), procdata};
   m.submit(process_cmd);
   return added(interval, process_cmd->processId());
 }

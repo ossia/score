@@ -466,24 +466,10 @@ void forgetCables(
 }
 }
 
-//! Not after the ids of the children that the host makes itself: those are kept
-//! apart, and the id of a process is in its default name.
-static Id<Process::ProcessModel> newChildId(const Process::ProcessHost& host)
-{
-  std::vector<Id<Process::ProcessModel>> ids;
-  ids.reserve(host.childProcesses().size());
-  for(auto& child : host.childProcesses())
-    if(!host.ownsChild(child))
-      ids.push_back(child.id());
-  if(ids.empty())
-    return Id<Process::ProcessModel>{1};
-  return getStrongId(ids);
-}
-
 AddChildProcess::AddChildProcess(
     const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
     const QString& data, QPointF position)
-    : AddChildProcess{host, key, data, position, newChildId(hostOf(host))}
+    : AddChildProcess{host, key, data, position, Process::newProcessId(hostOf(host).childProcesses())}
 {
 }
 
@@ -1361,8 +1347,8 @@ namespace
 Id<Process::ProcessModel> idIn(QObject& parent)
 {
   if(auto itv = qobject_cast<IntervalModel*>(&parent))
-    return getStrongId(itv->processes);
-  return getStrongId(Process::asHost(&parent)->childProcesses());
+    return Process::newProcessId(itv->processes);
+  return Process::newProcessId(Process::asHost(&parent)->childProcesses());
 }
 
 QObject& findObject(const ObjectPath& p, const score::DocumentContext& ctx)

@@ -8,6 +8,7 @@
 
 #include <QString>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 
@@ -154,6 +155,21 @@ SCORE_LIB_PROCESS_EXPORT const ProcessHost* asHost(const QObject* obj) noexcept;
 //! Whether the process was made by its host itself: ProcessHost::ownsChild, or
 //! ProcessModel::madeByParent.
 SCORE_LIB_PROCESS_EXPORT bool ownedByHost(const ProcessModel& proc) noexcept;
+
+//! The ids of the processes that a host makes itself start here.
+inline constexpr int32_t ownedByHostIds = 1'000'000'000;
+
+//! For a process added to \p processes. Not after those of ownedByHostIds: the id is in
+//! its default name.
+template <typename Processes>
+Id<ProcessModel> newProcessId(const Processes& processes) noexcept
+{
+  int32_t last = 0;
+  for(const auto& process : processes)
+    if(const int32_t id = process.id().val(); id < ownedByHostIds)
+      last = std::max(last, id);
+  return Id<ProcessModel>{last + 1};
+}
 
 //! Whether the outlet is of a process in a graph that is mixed
 //! (ProcessHost::mixesGraphs): its cables then replace its propagation.

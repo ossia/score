@@ -1,5 +1,7 @@
 #include "PortsBlock.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Dataflow/UserPorts.hpp>
@@ -24,8 +26,8 @@
 namespace Nodal
 {
 // Id generation goes on from there without overflow.
-static constexpr int32_t inputsNodeId = 1'000'000'000;
-static constexpr int32_t outputsNodeId = 1'000'000'001;
+static constexpr int32_t inputsNodeId = Process::ownedByHostIds;
+static constexpr int32_t outputsNodeId = Process::ownedByHostIds + 1;
 
 PortsModel* portsNode(const PortsBlock::Processes& processes, bool inputs) noexcept
 {

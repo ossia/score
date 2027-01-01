@@ -1,5 +1,7 @@
 #include "MoveProcess.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
@@ -16,7 +18,7 @@ MoveProcess::MoveProcess(
     : m_src{src}
     , m_tgt{tgt}
     , m_oldId{processId}
-    , m_newId{getStrongId(tgt.processes)}
+    , m_newId{Process::newProcessId(tgt.processes)}
     , m_oldIndex{src.processes.map().position(processId)}
     , m_oldScenes{scenePlacements(src.processes.at(processId))}
     , m_oldColor{src.processes.at(processId).metadata().getColor()}

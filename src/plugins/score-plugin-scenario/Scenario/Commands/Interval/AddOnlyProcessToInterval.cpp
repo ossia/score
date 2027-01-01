@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "AddOnlyProcessToInterval.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ProcessFactory.hpp>
@@ -39,7 +41,7 @@ namespace Command
 AddOnlyProcessToInterval::AddOnlyProcessToInterval(
     const IntervalModel& cst, UuidKey<Process::ProcessModel> process, const QString& dat,
     QPointF pos)
-    : AddOnlyProcessToInterval{cst, getStrongId(cst.processes), process, dat, pos}
+    : AddOnlyProcessToInterval{cst, Process::newProcessId(cst.processes), process, dat, pos}
 {
 }
 
@@ -169,7 +171,7 @@ void LoadOnlyLayerInInterval::deserializeImpl(DataStreamOutput& s)
 
 DuplicateOnlyProcessToInterval::DuplicateOnlyProcessToInterval(
     const IntervalModel& cst, const Process::ProcessModel& process)
-    : DuplicateOnlyProcessToInterval{cst, getStrongId(cst.processes), process}
+    : DuplicateOnlyProcessToInterval{cst, Process::newProcessId(cst.processes), process}
 {
 }
 
