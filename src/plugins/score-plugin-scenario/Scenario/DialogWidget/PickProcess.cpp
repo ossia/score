@@ -77,6 +77,24 @@ Library::PortFilter portFilter(const Process::Port& port)
 
 AddsProcesses::~AddsProcesses() = default;
 
+void keepPickedName(
+    const Process::ProcessModel& process, const QString& name,
+    const score::ApplicationContext& ctx, score::Dispatcher& disp)
+{
+  if(name.isEmpty() || process.metadata().touchedName())
+    return;
+  const auto factory
+      = ctx.interfaces<Process::ProcessFactoryList>().get(process.concreteKey());
+  if(!factory)
+    return;
+  // Some processes do not write their kind as their factory does
+  const auto isKind = [kind = factory->prettyName()](const QString& str) {
+    return str.compare(kind, Qt::CaseInsensitive) == 0;
+  };
+  if(isKind(Process::titleOf(process)) && !isKind(name))
+    disp.submit(new Command::ChangeElementName<Process::ProcessModel>{process, name});
+}
+
 Process::ProcessModel* addPickedProcess(
     Command::Macro& m, const IntervalModel& interval, const Library::PickedProcess& p,
     std::optional<QPointF> pos)

@@ -444,7 +444,7 @@ void ScenesWidget::showProcesses()
     for(const auto& process : model->processes)
     {
       auto item = new QListWidgetItem{
-          Process::getCategoryIcon(process.category()), process.metadata().getName(),
+          Process::getCategoryIcon(process.category()), Process::nameInHost(process),
           m_processes};
       item->setData(Qt::UserRole, process.id().val());
     }

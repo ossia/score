@@ -388,6 +388,12 @@ endif()
 if(TARGET score_plugin_gfx)
   list(APPEND _effect_sequencer_plugins score_plugin_gfx)
 endif()
+score_add_test(test_integration_effect_sequencer_editor
+  SOURCES EffectSequencerEditorTest.cpp
+  GUI
+  PLUGINS score_plugin_nodal score_plugin_scenario score_plugin_engine score_plugin_fx
+          score_plugin_avnd score_plugin_library score_lib_process
+          ${_effect_sequencer_plugins})
 
 set(_js_definitions)
 if(TARGET score_plugin_js)
@@ -2273,13 +2279,13 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow score_plugin_fx)
 endif()
 
-if(TARGET score_plugin_midi)
+if(TARGET score_plugin_midi AND TARGET score_plugin_nodal AND TARGET score_plugin_fx)
   score_add_test(test_integration_pattern_automation
     SOURCES PatternAutomationTest.cpp
     GUI
     PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
             score_plugin_automation score_plugin_curve score_plugin_library
-            score_plugin_midi score_plugin_engine)
+            score_plugin_midi score_plugin_nodal score_plugin_engine score_plugin_fx)
 endif()
 
 # Alt while dropping into a scenario gives the created interval a start-on-play

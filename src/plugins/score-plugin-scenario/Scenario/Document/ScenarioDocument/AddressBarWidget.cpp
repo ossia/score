@@ -8,6 +8,7 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Process/ScenarioInterface.hpp>
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/ModelMetadata.hpp>
@@ -52,10 +53,14 @@ public:
     // Reached with Tab, followed with Space or Enter
     setFocusPolicy(Qt::TabFocus);
     applySkinFont();
-    setText(metadata.getName());
+    m_name = metadata.getName();
+    setText(m_name);
     connect(
         &metadata, &score::ModelMetadata::NameChanged, this,
-        &AddressBarButton::setText);
+        [this](const QString& name) {
+      m_name = name;
+      updateName();
+    });
     connect(
         &score::Skin::instance(), &score::Skin::changed, this,
         &AddressBarButton::applySkinFont);
@@ -70,7 +75,15 @@ public:
     update();
   }
 
+  void updateName()
+  {
+    const QString name = nameInHost ? nameInHost() : QString{};
+    setText(name.isEmpty() ? m_name : name);
+  }
+
   std::function<void()> onClick;
+  //! What the host of the process calls it, if anything
+  std::function<QString()> nameInHost;
 
   void setText(const QString& t)
   {
@@ -166,6 +179,7 @@ protected:
 
 private:
   QString m_text;
+  QString m_name;
   bool m_hover{};
 };
 
@@ -229,6 +243,15 @@ AddressBarWidget::AddressBarWidget(const score::DocumentContext& ctx, QWidget* p
   m_layout = new QHBoxLayout{this};
   m_layout->setContentsMargins(0, 0, 0, 0);
   m_layout->setSpacing(0);
+
+  // The name of a lane is that of what it plays
+  connect(
+      &m_ctx.document.commandStack(), &score::CommandStack::stackChanged, this, [this] {
+    for(auto w : m_items)
+      if(auto btn = dynamic_cast<AddressBarButton*>(w); btn && btn->nameInHost)
+        btn->updateName();
+    elide();
+  });
 
   m_ellipsis = new AddressBarSeparator{this, QStringLiteral("… /")};
   score::setHelp(
@@ -362,6 +385,12 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
     else
     {
       btn = new AddressBarButton{proc->metadata(), this};
+      if(hosted)
+        btn->nameInHost = [proc = QPointer<Process::ProcessModel>{proc}]() -> QString {
+          const auto host = proc ? Process::asHost(proc->parent()) : nullptr;
+          return host ? host->childName(*proc) : QString{};
+        };
+      btn->updateName();
       btn->onClick = [this, proc = QPointer<Process::ProcessModel>{proc}] {
         if(proc)
           processSelected(proc);

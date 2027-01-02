@@ -2,6 +2,7 @@
 #include <Inspector/InspectorWidgetFactoryInterface.hpp>
 
 #include <score/plugins/Interface.hpp>
+#include <score/plugins/InterfaceList.hpp>
 #include <score/tools/SafeCast.hpp>
 
 #include <score_lib_process_export.h>
@@ -18,6 +19,27 @@ struct DocumentContext;
 
 namespace Process
 {
+//! What a process is in the one that hosts it, such as a lane, in its inspector.
+class SCORE_LIB_PROCESS_EXPORT InspectorExtension : public score::InterfaceBase
+{
+  SCORE_INTERFACE(InspectorExtension, "7c1c6e35-0a0a-4f5b-8f5e-3c2f5b0f9d11")
+public:
+  ~InspectorExtension() override;
+
+  [[nodiscard]] virtual bool matches(const Process::ProcessModel& process) const = 0;
+  //! A section, titled by its windowTitle().
+  [[nodiscard]] virtual QWidget* make(
+      const Process::ProcessModel& process, const score::DocumentContext& doc) const
+      = 0;
+};
+
+class SCORE_LIB_PROCESS_EXPORT InspectorExtensionList final
+    : public score::InterfaceList<InspectorExtension>
+{
+public:
+  ~InspectorExtensionList() override;
+};
+
 class SCORE_LIB_PROCESS_EXPORT InspectorWidgetDelegateFactory
     : public Inspector::InspectorWidgetFactory
 {

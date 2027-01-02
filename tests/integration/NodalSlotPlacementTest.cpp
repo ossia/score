@@ -900,6 +900,45 @@ TEST_CASE("The zoom buttons of a slot are whole at any height of it", "[integrat
   });
 }
 
+TEST_CASE("The nodes of a slot are in sight when it is shown again", "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto proc = dropEffect(*doc, itv, effect_key);
+    if(!proc)
+      SKIP("avnd Counter not built");
+    auto nodal = nodalViewOf(*doc, *proc);
+    REQUIRE(nodal);
+    // No longer follows its nodes by itself
+    nodal->reveal(*nodeOf(*nodal, *proc));
+    // Saved with another width: the node is out on the left, or on the right
+    for(const double off : {400., -400.})
+    {
+      const QPointF saved = nodal->nodeContainer().mapFromScene(
+          nodeOf(*nodal, *proc)->sceneBoundingRect().center() + QPointF{off, 0.});
+      itv.setNodalCenter(saved);
+      nodal->recenterRelativeToView();
+      const QRectF node = nodeOf(*nodal, *proc)->sceneBoundingRect();
+      const QRectF slot = visibleSlot(*doc, *nodal);
+      CAPTURE(off, node.left(), node.right(), slot.left(), slot.right());
+      CHECK(slot.adjusted(-1., -1., 1., 1.).contains(node));
+      for(auto item : nodal->childItems())
+        if(auto zoom = dynamic_cast<score::ZoomItem*>(item))
+          for(auto button : zoom->childItems())
+            CHECK(!node.intersects(button->sceneBoundingRect()));
+      CHECK(*itv.nodalCenter() == saved);
+    }
+
+    // Where the user pans it, it stays
+    nodal->panBy({-2000., 0.});
+    const QPointF pos = nodal->nodeContainer().pos();
+    nodal->recenterRelativeToView();
+    CHECK(QLineF{nodal->nodeContainer().pos(), pos}.length() < 1e-3);
+  });
+}
+
 TEST_CASE(
     "Nodes dropped together on a box wider than the view are shown in the part the view shows",
     "[integration][nodal][gui]")

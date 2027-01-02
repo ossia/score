@@ -516,18 +516,28 @@ public:
     }
   }
 
+  template <typename Ports>
+  static typename Ports::value_type mainPort(
+      const Process::ProcessModel& p, const Ports& ports, Process::PortType type,
+      bool input) noexcept
+  {
+    if(const auto host = p.asHost())
+      if(const auto port = host->portOnDemand(type, input))
+        return qobject_cast<typename Ports::value_type>(
+            const_cast<Process::Port*>(port));
+    return ports.empty() ? nullptr : ports[0];
+  }
+
   void linkNewProcess(Process::ProcessModel* p, Scenario::Command::Macro& m)
   {
     if(!item)
       return;
     auto& old = item->model();
-    if(old.inlets().size() > 0 && p->inlets().size() > 0)
+    if(old.inlets().size() > 0)
     {
-      const auto dst = p->inlets()[0];
-      const auto type = dst->type();
-
-      if(old.inlets().size() > 0)
+      if(const auto dst = mainPort(*p, p->inlets(), old.inlets()[0]->type(), true))
       {
+        const auto type = dst->type();
         auto& old_dst = old.inlets()[0];
         if(old_dst->type() == type && !qobject_cast<Process::ControlInlet*>(dst)
            && !qobject_cast<Process::ControlInlet*>(old_dst))
@@ -546,13 +556,11 @@ public:
       }
     }
 
-    if(old.outlets().size() > 0 && p->outlets().size() > 0)
+    if(old.outlets().size() > 0)
     {
-      const auto src = p->outlets()[0];
-      const auto type = src->type();
-
-      if(old.outlets().size() > 0)
+      if(const auto src = mainPort(*p, p->outlets(), old.outlets()[0]->type(), false))
       {
+        const auto type = src->type();
         auto& old_src = old.outlets()[0];
         if(old_src->type() == type && !qobject_cast<Process::ControlInlet*>(src)
            && !qobject_cast<Process::ControlInlet*>(old_src))

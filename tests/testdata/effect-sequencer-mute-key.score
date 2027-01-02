@@ -1,0 +1,2016 @@
+{
+ "Document": {
+  "ObjectName": "Scenario::ScenarioDocumentModel",
+  "id": 1,
+  "BaseScenario": {
+   "ObjectName": "Scenario::BaseScenario",
+   "id": 0,
+   "Constraint": {
+    "ObjectName": "Scenario::IntervalModel",
+    "id": 0,
+    "Metadata": {
+     "ScriptingName": "Effects",
+     "Comment": "",
+     "Color": "Transparent1",
+     "Label": "",
+     "Touched": true
+    },
+    "Inlet": {
+     "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+     "ObjectName": "Inlet",
+     "id": 0,
+     "Hidden": false,
+     "Custom": "Audio In",
+     "Exposed": "audio in"
+    },
+    "Outlet": {
+     "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+     "ObjectName": "Outlet",
+     "id": 0,
+     "Hidden": false,
+     "Custom": "Audio Out",
+     "Exposed": "audio out",
+     "Address": "audio:/out/main",
+     "GainInlet": {
+      "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+      "ObjectName": "Inlet",
+      "id": 10000,
+      "Hidden": false,
+      "Custom": "Gain",
+      "Exposed": "gain",
+      "Value": {},
+      "Init": {},
+      "Domain": {
+       "Float": {
+        "Min": 0.0,
+        "Max": 1.0
+       }
+      }
+     },
+     "PanInlet": {
+      "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+      "ObjectName": "Inlet",
+      "id": 10001,
+      "Hidden": false,
+      "Custom": "Pan",
+      "Exposed": "pan",
+      "Value": {},
+      "Init": {},
+      "Domain": {}
+     },
+     "Gain": 1.0,
+     "Pan": [
+      1.0,
+      1.0
+     ],
+     "Propagate": true
+    },
+    "Processes": [
+     {
+      "uuid": "9d3e5b1c-7a42-4c0f-8e6b-2f1a6c94d7e5",
+      "ObjectName": "EffectSequencer",
+      "id": 5,
+      "Metadata": {
+       "ScriptingName": "Effect sequencer.6",
+       "Comment": "",
+       "Color": "Transparent1",
+       "Label": "",
+       "Touched": true
+      },
+      "Duration": 11289600000,
+      "Height": 300.0,
+      "StartOffset": 0,
+      "LoopDuration": 11289600000,
+      "Pos": [
+       195.32002257749645,
+       192.1112313379639
+      ],
+      "Size": [
+       500.0,
+       190.0
+      ],
+      "Loops": false,
+      "FoldMode": 0,
+      "Ports": {
+       "Inlets": [
+        {
+         "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+         "ObjectName": "Inlet",
+         "id": 10,
+         "Hidden": false,
+         "Custom": "Audio In",
+         "Exposed": "audio in"
+        }
+       ],
+       "Outlets": [
+        {
+         "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+         "ObjectName": "Outlet",
+         "id": 10,
+         "Hidden": false,
+         "Custom": "Audio Out",
+         "Exposed": "audio out",
+         "GainInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 110000,
+          "Hidden": false,
+          "Custom": "Gain",
+          "Exposed": "gain",
+          "Value": {},
+          "Init": {},
+          "Domain": {
+           "Float": {
+            "Min": 0.0,
+            "Max": 1.0
+           }
+          }
+         },
+         "PanInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 110001,
+          "Hidden": false,
+          "Custom": "Pan",
+          "Exposed": "pan",
+          "Value": {},
+          "Init": {},
+          "Domain": {}
+         },
+         "Gain": 0.23201318614982908,
+         "Pan": [
+          1.0,
+          1.0
+         ],
+         "Propagate": true
+        }
+       ]
+      },
+      "PatternSelect": {
+       "uuid": "238399a0-7e81-47e3-896f-08e8856e2973",
+       "ObjectName": "Inlet",
+       "id": 1,
+       "Hidden": false,
+       "Custom": "Pattern",
+       "Exposed": "pattern",
+       "SceneFollow": {
+        "Automatic": true
+       },
+       "Value": {
+        "Int": 1
+       },
+       "Init": {
+        "Int": 0
+       },
+       "Domain": {
+        "Int": {
+         "Min": 0,
+         "Max": 127
+        }
+       }
+      },
+      "Quantization": {
+       "uuid": "485680cc-b8b9-4a01-acc7-3e8334bdc016",
+       "ObjectName": "Inlet",
+       "id": 2,
+       "Hidden": false,
+       "Custom": "Quantization",
+       "Exposed": "quantization",
+       "Value": {
+        "Float": 1.0
+       },
+       "Init": {
+        "Float": 1.0
+       },
+       "Domain": {
+        "Float": {
+         "Values": [
+          0.0,
+          0.125,
+          0.25,
+          0.5,
+          1.0,
+          2.0,
+          4.0,
+          8.0,
+          16.0,
+          32.0
+         ]
+        }
+       },
+       "Values": [
+        [
+         "Free",
+         {
+          "Float": 0.0
+         }
+        ],
+        [
+         "8 bars",
+         {
+          "Float": 0.125
+         }
+        ],
+        [
+         "4 bars",
+         {
+          "Float": 0.25
+         }
+        ],
+        [
+         "2 bars",
+         {
+          "Float": 0.5
+         }
+        ],
+        [
+         "1 bar",
+         {
+          "Float": 1.0
+         }
+        ],
+        [
+         "1/2",
+         {
+          "Float": 2.0
+         }
+        ],
+        [
+         "1/4",
+         {
+          "Float": 4.0
+         }
+        ],
+        [
+         "1/8",
+         {
+          "Float": 8.0
+         }
+        ],
+        [
+         "1/16",
+         {
+          "Float": 16.0
+         }
+        ],
+        [
+         "1/32",
+         {
+          "Float": 32.0
+         }
+        ]
+       ],
+       "FolderPort": "",
+       "FileExtensions": ""
+      },
+      "Fill": {
+       "uuid": "fb27e4cb-ea7f-41e2-ad92-2354498c1b6b",
+       "ObjectName": "Inlet",
+       "id": 3,
+       "Hidden": false,
+       "Custom": "Fill",
+       "Exposed": "fill",
+       "Value": {
+        "Bool": false
+       },
+       "Init": {
+        "Bool": false
+       },
+       "Domain": {
+        "Bool": null
+       }
+      },
+      "Density": {
+       "uuid": "af2b4fc3-aecb-4c15-a5aa-1c573a239925",
+       "ObjectName": "Inlet",
+       "id": 4,
+       "Hidden": false,
+       "Custom": "Density",
+       "Exposed": "density",
+       "Value": {
+        "Float": 1.0
+       },
+       "Init": {
+        "Float": 1.0
+       },
+       "Domain": {
+        "Float": {
+         "Min": 0.0,
+         "Max": 1.0
+        }
+       }
+      },
+      "Velocity": {
+       "uuid": "af2b4fc3-aecb-4c15-a5aa-1c573a239925",
+       "ObjectName": "Inlet",
+       "id": 6,
+       "Hidden": false,
+       "Custom": "Velocity",
+       "Exposed": "velocity",
+       "Value": {
+        "Float": 1.0
+       },
+       "Init": {
+        "Float": 1.0
+       },
+       "Domain": {
+        "Float": {
+         "Min": 0.0,
+         "Max": 1.0
+        }
+       }
+      },
+      "Swing": {
+       "uuid": "af2b4fc3-aecb-4c15-a5aa-1c573a239925",
+       "ObjectName": "Inlet",
+       "id": 5,
+       "Hidden": false,
+       "Custom": "Swing",
+       "Exposed": "swing",
+       "Value": {
+        "Float": 0.0
+       },
+       "Init": {
+        "Float": 0.0
+       },
+       "Domain": {
+        "Float": {
+         "Min": 0.0,
+         "Max": 1.0
+        }
+       }
+      },
+      "Ratchet": {
+       "uuid": "af2b4fc3-aecb-4c15-a5aa-1c573a239925",
+       "ObjectName": "Inlet",
+       "id": 7,
+       "Hidden": false,
+       "Custom": "Ratchet",
+       "Exposed": "ratchet",
+       "Value": {
+        "Float": 1.0
+       },
+       "Init": {
+        "Float": 1.0
+       },
+       "Domain": {
+        "Float": {
+         "Min": 1.0,
+         "Max": 8.0
+        }
+       }
+      },
+      "Pace": {
+       "uuid": "af2b4fc3-aecb-4c15-a5aa-1c573a239925",
+       "ObjectName": "Inlet",
+       "id": 8,
+       "Hidden": false,
+       "Custom": "Pace",
+       "Exposed": "pace",
+       "Value": {
+        "Float": 0.0
+       },
+       "Init": {
+        "Float": 0.0
+       },
+       "Domain": {
+        "Float": {
+         "Min": -1.0,
+         "Max": 1.0
+        }
+       }
+      },
+      "RepeatTime": {
+       "uuid": "b631d9b7-cbe3-4d9c-b470-f139e348aecb",
+       "ObjectName": "Inlet",
+       "id": 9,
+       "Hidden": false,
+       "Custom": "Repeat time",
+       "Exposed": "repeat time",
+       "Value": {
+        "Vec2f": [
+         0.0,
+         0.0
+        ]
+       },
+       "Init": {
+        "Vec2f": [
+         0.0,
+         0.0
+        ]
+       },
+       "Domain": {
+        "Vec2f": {
+         "Min": [
+          0.0,
+          0.0
+         ],
+         "Max": [
+          2.0,
+          3.0
+         ],
+         "Values": [
+          [],
+          []
+         ]
+        }
+       }
+      },
+      "Pattern": 1,
+      "Lanes": [
+       {
+        "Id": 1,
+        "Graph": 1,
+        "Mix": 1.0,
+        "Pan": 0.0,
+        "Volume": 1.0,
+        "Cut": 0,
+        "Mute": false,
+        "Solo": false
+       },
+       {
+        "Id": 2,
+        "Graph": 2,
+        "Mix": 0.5,
+        "Pan": -0.25,
+        "Volume": 0.75,
+        "Cut": 0,
+        "Mute": false,
+        "Solo": false
+       },
+       {
+        "Id": 3,
+        "Graph": 3,
+        "Mix": 1.0,
+        "Pan": 0.0,
+        "Volume": 1.0,
+        "Cut": 0,
+        "Mute": false,
+        "Solo": false
+       }
+      ],
+      "Patterns": [
+       {
+        "Length": 16,
+        "Division": 16,
+        "Lanes": [
+         {
+          "Lane": 1,
+          "Pattern": "1111111111111111",
+          "Steps": [
+           {
+            "Step": 0,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 1,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 2,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 3,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 4,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 5,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 6,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 7,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 8,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 9,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 10,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 11,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 12,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 13,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 14,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 15,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           }
+          ]
+         },
+         {
+          "Lane": 2,
+          "Pattern": "1111111111111111",
+          "Steps": [
+           {
+            "Step": 0,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 1,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 2,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 3,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 4,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 5,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 6,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 7,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 8,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 9,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 10,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 11,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 12,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 13,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 14,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 15,
+            "Chance": 0.44117647409439087
+           }
+          ]
+         },
+         {
+          "Lane": 3,
+          "Pattern": "1111111111111111",
+          "Steps": [
+           {
+            "Step": 0,
+            "Chance": 0.75
+           },
+           {
+            "Step": 1,
+            "Chance": 0.75
+           },
+           {
+            "Step": 2,
+            "Chance": 0.75
+           },
+           {
+            "Step": 3,
+            "Chance": 0.75
+           },
+           {
+            "Step": 4,
+            "Chance": 0.75
+           },
+           {
+            "Step": 5,
+            "Chance": 0.75
+           },
+           {
+            "Step": 6,
+            "Chance": 0.75
+           },
+           {
+            "Step": 7,
+            "Chance": 0.75
+           },
+           {
+            "Step": 8,
+            "Chance": 0.75
+           },
+           {
+            "Step": 9,
+            "Chance": 0.75
+           },
+           {
+            "Step": 10,
+            "Chance": 0.75
+           },
+           {
+            "Step": 11,
+            "Chance": 0.75
+           },
+           {
+            "Step": 12,
+            "Chance": 0.75
+           },
+           {
+            "Step": 13,
+            "Chance": 0.75
+           },
+           {
+            "Step": 14,
+            "Chance": 0.75
+           },
+           {
+            "Step": 15,
+            "Chance": 0.75
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "Length": 16,
+        "Division": 16,
+        "Lanes": [
+         {
+          "Lane": 1,
+          "Pattern": "1--11-1111111111",
+          "Steps": [
+           {
+            "Step": 0,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 3,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 4,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 6,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 7,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 8,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 9,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 10,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 11,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 12,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 13,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 14,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           },
+           {
+            "Step": 15,
+            "VelocityRandom": 0.3970588147640228,
+            "Chance": 0.529411792755127
+           }
+          ]
+         },
+         {
+          "Lane": 2,
+          "Pattern": "1--11-1111111111",
+          "Steps": [
+           {
+            "Step": 0,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 3,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 4,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 6,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 7,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 8,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 9,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 10,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 11,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 12,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 13,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 14,
+            "Chance": 0.44117647409439087
+           },
+           {
+            "Step": 15,
+            "Chance": 0.44117647409439087
+           }
+          ]
+         },
+         {
+          "Lane": 3,
+          "Pattern": "-11-1-1111111111",
+          "Steps": [
+           {
+            "Step": 1,
+            "Chance": 0.75
+           },
+           {
+            "Step": 2,
+            "Chance": 0.75
+           },
+           {
+            "Step": 4,
+            "Chance": 0.75
+           },
+           {
+            "Step": 6,
+            "Chance": 0.75
+           },
+           {
+            "Step": 7,
+            "Chance": 0.75
+           },
+           {
+            "Step": 8,
+            "Chance": 0.75
+           },
+           {
+            "Step": 9,
+            "Chance": 0.75
+           },
+           {
+            "Step": 10,
+            "Chance": 0.75
+           },
+           {
+            "Step": 11,
+            "Chance": 0.75
+           },
+           {
+            "Step": 12,
+            "Chance": 0.75
+           },
+           {
+            "Step": 13,
+            "Chance": 0.75
+           },
+           {
+            "Step": 14,
+            "Chance": 0.75
+           },
+           {
+            "Step": 15,
+            "Chance": 0.75
+           }
+          ]
+         }
+        ]
+       }
+      ],
+      "Nodes": [
+       {
+        "uuid": "f5678806-c431-45c5-ae3a-fae5183380fb",
+        "ObjectName": "NodalProcess",
+        "id": 1,
+        "Metadata": {
+         "ScriptingName": "Nodal.1",
+         "Comment": "",
+         "Color": "Base1",
+         "Label": "",
+         "Touched": false
+        },
+        "Duration": 11289600000,
+        "Height": 300.0,
+        "StartOffset": 0,
+        "LoopDuration": 11289600000,
+        "Pos": [
+         0.0,
+         0.0
+        ],
+        "Size": [
+         100.0,
+         100.0
+        ],
+        "Loops": false,
+        "FoldMode": 0,
+        "Nodes": [
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000000,
+          "Metadata": {
+           "ScriptingName": "Inputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           0.0,
+           40.0
+          ],
+          "Size": [
+           98.0,
+           115.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": true,
+          "Inlets": [],
+          "Outlets": [
+           {
+            "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+            "ObjectName": "Outlet",
+            "id": 5,
+            "Hidden": false,
+            "Custom": "Audio In",
+            "Exposed": "audio in",
+            "GainInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60000,
+             "Hidden": false,
+             "Custom": "Gain",
+             "Exposed": "gain",
+             "Value": {},
+             "Init": {},
+             "Domain": {
+              "Float": {
+               "Min": 0.0,
+               "Max": 1.0
+              }
+             }
+            },
+            "PanInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60001,
+             "Hidden": false,
+             "Custom": "Pan",
+             "Exposed": "pan",
+             "Value": {},
+             "Init": {},
+             "Domain": {}
+            },
+            "Gain": 1.0,
+            "Pan": [
+             1.0,
+             1.0
+            ],
+            "Propagate": false
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 1,
+            "Hidden": false,
+            "Custom": "Step start",
+            "Exposed": "step start"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 2,
+            "Hidden": false,
+            "Custom": "Step end",
+            "Exposed": "step end"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 3,
+            "Hidden": false,
+            "Custom": "Step gate",
+            "Exposed": "step gate"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 4,
+            "Hidden": false,
+            "Custom": "Step velocity",
+            "Exposed": "step velocity"
+           }
+          ]
+         },
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000001,
+          "Metadata": {
+           "ScriptingName": "Outputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           913.0,
+           48.0
+          ],
+          "Size": [
+           110.0,
+           35.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": false,
+          "Inlets": [
+           {
+            "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+            "ObjectName": "Inlet",
+            "id": 6,
+            "Hidden": false,
+            "Custom": "Audio Out",
+            "Exposed": "audio out"
+           }
+          ],
+          "Outlets": []
+         }
+        ],
+        "Inlet": {
+         "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+         "ObjectName": "Inlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio In",
+         "Exposed": "audio in"
+        },
+        "Outlet": {
+         "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+         "ObjectName": "Outlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio Out",
+         "Exposed": "audio out",
+         "GainInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10000,
+          "Hidden": false,
+          "Custom": "Gain",
+          "Exposed": "gain",
+          "Value": {},
+          "Init": {},
+          "Domain": {
+           "Float": {
+            "Min": 0.0,
+            "Max": 1.0
+           }
+          }
+         },
+         "PanInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10001,
+          "Hidden": false,
+          "Custom": "Pan",
+          "Exposed": "pan",
+          "Value": {},
+          "Init": {},
+          "Domain": {}
+         },
+         "Gain": 1.0,
+         "Pan": [
+          1.0,
+          1.0
+         ],
+         "Propagate": true
+        },
+        "Ports": {
+         "Inlets": [
+          {
+           "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+           "ObjectName": "Inlet",
+           "id": 5,
+           "Hidden": false,
+           "Custom": "Audio In",
+           "Exposed": "audio in"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 1,
+           "Hidden": false,
+           "Custom": "Step start",
+           "Exposed": "step start"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 2,
+           "Hidden": false,
+           "Custom": "Step end",
+           "Exposed": "step end"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 3,
+           "Hidden": false,
+           "Custom": "Step gate",
+           "Exposed": "step gate"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 4,
+           "Hidden": false,
+           "Custom": "Step velocity",
+           "Exposed": "step velocity"
+          }
+         ],
+         "Outlets": [
+          {
+           "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+           "ObjectName": "Outlet",
+           "id": 6,
+           "Hidden": false,
+           "Custom": "Audio Out",
+           "Exposed": "audio out",
+           "GainInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70000,
+            "Hidden": false,
+            "Custom": "Gain",
+            "Exposed": "gain",
+            "Value": {},
+            "Init": {},
+            "Domain": {
+             "Float": {
+              "Min": 0.0,
+              "Max": 1.0
+             }
+            }
+           },
+           "PanInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70001,
+            "Hidden": false,
+            "Custom": "Pan",
+            "Exposed": "pan",
+            "Value": {},
+            "Init": {},
+            "Domain": {}
+           },
+           "Gain": 1.0,
+           "Pan": [
+            1.0,
+            1.0
+           ],
+           "Propagate": false
+          }
+         ]
+        }
+       },
+       {
+        "uuid": "f5678806-c431-45c5-ae3a-fae5183380fb",
+        "ObjectName": "NodalProcess",
+        "id": 2,
+        "Metadata": {
+         "ScriptingName": "Nodal.2",
+         "Comment": "",
+         "Color": "Base1",
+         "Label": "",
+         "Touched": true
+        },
+        "Duration": 11289600000,
+        "Height": 300.0,
+        "StartOffset": 0,
+        "LoopDuration": 11289600000,
+        "Pos": [
+         -50.0,
+         -50.0
+        ],
+        "Size": [
+         100.0,
+         100.0
+        ],
+        "Loops": false,
+        "FoldMode": 0,
+        "Nodes": [
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000000,
+          "Metadata": {
+           "ScriptingName": "Inputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           0.0,
+           40.0
+          ],
+          "Size": [
+           98.0,
+           115.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": true,
+          "Inlets": [],
+          "Outlets": [
+           {
+            "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+            "ObjectName": "Outlet",
+            "id": 5,
+            "Hidden": false,
+            "Custom": "Audio In",
+            "Exposed": "audio in",
+            "GainInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60000,
+             "Hidden": false,
+             "Custom": "Gain",
+             "Exposed": "gain",
+             "Value": {},
+             "Init": {},
+             "Domain": {
+              "Float": {
+               "Min": 0.0,
+               "Max": 1.0
+              }
+             }
+            },
+            "PanInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60001,
+             "Hidden": false,
+             "Custom": "Pan",
+             "Exposed": "pan",
+             "Value": {},
+             "Init": {},
+             "Domain": {}
+            },
+            "Gain": 1.0,
+            "Pan": [
+             1.0,
+             1.0
+            ],
+            "Propagate": false
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 1,
+            "Hidden": false,
+            "Custom": "Step start",
+            "Exposed": "step start"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 2,
+            "Hidden": false,
+            "Custom": "Step end",
+            "Exposed": "step end"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 3,
+            "Hidden": false,
+            "Custom": "Step gate",
+            "Exposed": "step gate"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 4,
+            "Hidden": false,
+            "Custom": "Step velocity",
+            "Exposed": "step velocity"
+           }
+          ]
+         },
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000001,
+          "Metadata": {
+           "ScriptingName": "Outputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           913.0,
+           48.0
+          ],
+          "Size": [
+           110.0,
+           35.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": false,
+          "Inlets": [
+           {
+            "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+            "ObjectName": "Inlet",
+            "id": 6,
+            "Hidden": false,
+            "Custom": "Audio Out",
+            "Exposed": "audio out"
+           }
+          ],
+          "Outlets": []
+         }
+        ],
+        "Inlet": {
+         "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+         "ObjectName": "Inlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio In",
+         "Exposed": "audio in"
+        },
+        "Outlet": {
+         "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+         "ObjectName": "Outlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio Out",
+         "Exposed": "audio out",
+         "GainInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10000,
+          "Hidden": false,
+          "Custom": "Gain",
+          "Exposed": "gain",
+          "Value": {},
+          "Init": {},
+          "Domain": {
+           "Float": {
+            "Min": 0.0,
+            "Max": 1.0
+           }
+          }
+         },
+         "PanInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10001,
+          "Hidden": false,
+          "Custom": "Pan",
+          "Exposed": "pan",
+          "Value": {},
+          "Init": {},
+          "Domain": {}
+         },
+         "Gain": 1.0,
+         "Pan": [
+          1.0,
+          1.0
+         ],
+         "Propagate": true
+        },
+        "Ports": {
+         "Inlets": [
+          {
+           "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+           "ObjectName": "Inlet",
+           "id": 5,
+           "Hidden": false,
+           "Custom": "Audio In",
+           "Exposed": "audio in"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 1,
+           "Hidden": false,
+           "Custom": "Step start",
+           "Exposed": "step start"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 2,
+           "Hidden": false,
+           "Custom": "Step end",
+           "Exposed": "step end"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 3,
+           "Hidden": false,
+           "Custom": "Step gate",
+           "Exposed": "step gate"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 4,
+           "Hidden": false,
+           "Custom": "Step velocity",
+           "Exposed": "step velocity"
+          }
+         ],
+         "Outlets": [
+          {
+           "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+           "ObjectName": "Outlet",
+           "id": 6,
+           "Hidden": false,
+           "Custom": "Audio Out",
+           "Exposed": "audio out",
+           "GainInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70000,
+            "Hidden": false,
+            "Custom": "Gain",
+            "Exposed": "gain",
+            "Value": {},
+            "Init": {},
+            "Domain": {
+             "Float": {
+              "Min": 0.0,
+              "Max": 1.0
+             }
+            }
+           },
+           "PanInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70001,
+            "Hidden": false,
+            "Custom": "Pan",
+            "Exposed": "pan",
+            "Value": {},
+            "Init": {},
+            "Domain": {}
+           },
+           "Gain": 1.0,
+           "Pan": [
+            1.0,
+            1.0
+           ],
+           "Propagate": false
+          }
+         ]
+        }
+       },
+       {
+        "uuid": "f5678806-c431-45c5-ae3a-fae5183380fb",
+        "ObjectName": "NodalProcess",
+        "id": 3,
+        "Metadata": {
+         "ScriptingName": "Nodal.3",
+         "Comment": "",
+         "Color": "Base1",
+         "Label": "",
+         "Touched": true
+        },
+        "Duration": 11289600000,
+        "Height": 300.0,
+        "StartOffset": 0,
+        "LoopDuration": 11289600000,
+        "Pos": [
+         -50.0,
+         -50.0
+        ],
+        "Size": [
+         100.0,
+         100.0
+        ],
+        "Loops": false,
+        "FoldMode": 0,
+        "Nodes": [
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000000,
+          "Metadata": {
+           "ScriptingName": "Inputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           0.0,
+           40.0
+          ],
+          "Size": [
+           98.0,
+           115.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": true,
+          "Inlets": [],
+          "Outlets": [
+           {
+            "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+            "ObjectName": "Outlet",
+            "id": 5,
+            "Hidden": false,
+            "Custom": "Audio In",
+            "Exposed": "audio in",
+            "GainInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60000,
+             "Hidden": false,
+             "Custom": "Gain",
+             "Exposed": "gain",
+             "Value": {},
+             "Init": {},
+             "Domain": {
+              "Float": {
+               "Min": 0.0,
+               "Max": 1.0
+              }
+             }
+            },
+            "PanInlet": {
+             "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+             "ObjectName": "Inlet",
+             "id": 60001,
+             "Hidden": false,
+             "Custom": "Pan",
+             "Exposed": "pan",
+             "Value": {},
+             "Init": {},
+             "Domain": {}
+            },
+            "Gain": 1.0,
+            "Pan": [
+             1.0,
+             1.0
+            ],
+            "Propagate": false
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 1,
+            "Hidden": false,
+            "Custom": "Step start",
+            "Exposed": "step start"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 2,
+            "Hidden": false,
+            "Custom": "Step end",
+            "Exposed": "step end"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 3,
+            "Hidden": false,
+            "Custom": "Step gate",
+            "Exposed": "step gate"
+           },
+           {
+            "uuid": "cff96158-cc72-46d7-99dc-b6038171375b",
+            "ObjectName": "Outlet",
+            "id": 4,
+            "Hidden": false,
+            "Custom": "Step velocity",
+            "Exposed": "step velocity"
+           }
+          ]
+         },
+         {
+          "uuid": "5b1b7d0c-0a51-4a3b-9c55-5d1a6f8c3e27",
+          "ObjectName": "NodalPorts",
+          "id": 1000000001,
+          "Metadata": {
+           "ScriptingName": "Outputs",
+           "Comment": "",
+           "Color": "Base1",
+           "Label": "",
+           "Touched": true
+          },
+          "Duration": 11289600000,
+          "Height": 300.0,
+          "StartOffset": 0,
+          "LoopDuration": 11289600000,
+          "Pos": [
+           913.0,
+           48.0
+          ],
+          "Size": [
+           110.0,
+           35.0
+          ],
+          "Loops": false,
+          "FoldMode": 0,
+          "Input": false,
+          "Inlets": [
+           {
+            "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+            "ObjectName": "Inlet",
+            "id": 6,
+            "Hidden": false,
+            "Custom": "Audio Out",
+            "Exposed": "audio out"
+           }
+          ],
+          "Outlets": []
+         }
+        ],
+        "Inlet": {
+         "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+         "ObjectName": "Inlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio In",
+         "Exposed": "audio in"
+        },
+        "Outlet": {
+         "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+         "ObjectName": "Outlet",
+         "id": 0,
+         "Hidden": false,
+         "Custom": "Audio Out",
+         "Exposed": "audio out",
+         "GainInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10000,
+          "Hidden": false,
+          "Custom": "Gain",
+          "Exposed": "gain",
+          "Value": {},
+          "Init": {},
+          "Domain": {
+           "Float": {
+            "Min": 0.0,
+            "Max": 1.0
+           }
+          }
+         },
+         "PanInlet": {
+          "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+          "ObjectName": "Inlet",
+          "id": 10001,
+          "Hidden": false,
+          "Custom": "Pan",
+          "Exposed": "pan",
+          "Value": {},
+          "Init": {},
+          "Domain": {}
+         },
+         "Gain": 1.0,
+         "Pan": [
+          1.0,
+          1.0
+         ],
+         "Propagate": true
+        },
+        "Ports": {
+         "Inlets": [
+          {
+           "uuid": "a1574bb0-cbd4-4c7d-9417-0c25cfd1187b",
+           "ObjectName": "Inlet",
+           "id": 5,
+           "Hidden": false,
+           "Custom": "Audio In",
+           "Exposed": "audio in"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 1,
+           "Hidden": false,
+           "Custom": "Step start",
+           "Exposed": "step start"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 2,
+           "Hidden": false,
+           "Custom": "Step end",
+           "Exposed": "step end"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 3,
+           "Hidden": false,
+           "Custom": "Step gate",
+           "Exposed": "step gate"
+          },
+          {
+           "uuid": "769dd38a-bfb3-4dc6-b52a-b6abb7afe2a3",
+           "ObjectName": "Inlet",
+           "id": 4,
+           "Hidden": false,
+           "Custom": "Step velocity",
+           "Exposed": "step velocity"
+          }
+         ],
+         "Outlets": [
+          {
+           "uuid": "a1d97535-18ac-444a-8417-0cbc1692d897",
+           "ObjectName": "Outlet",
+           "id": 6,
+           "Hidden": false,
+           "Custom": "Audio Out",
+           "Exposed": "audio out",
+           "GainInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70000,
+            "Hidden": false,
+            "Custom": "Gain",
+            "Exposed": "gain",
+            "Value": {},
+            "Init": {},
+            "Domain": {
+             "Float": {
+              "Min": 0.0,
+              "Max": 1.0
+             }
+            }
+           },
+           "PanInlet": {
+            "uuid": "9a13fb32-269a-47bf-99a9-930188c1f19c",
+            "ObjectName": "Inlet",
+            "id": 70001,
+            "Hidden": false,
+            "Custom": "Pan",
+            "Exposed": "pan",
+            "Value": {},
+            "Init": {},
+            "Domain": {}
+           },
+           "Gain": 1.0,
+           "Pan": [
+            1.0,
+            1.0
+           ],
+           "Propagate": false
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ],
+    "SmallViewRack": [
+     {
+      "Processes": [
+       5
+      ],
+      "Process": null,
+      "Height": 200.0,
+      "Nodal": true
+     }
+    ],
+    "FullViewRack": [
+     {
+      "Process": 0,
+      "Nodal": true
+     }
+    ],
+    "DefaultDuration": 11289600000,
+    "MinDuration": 11289600000,
+    "MaxDuration": 11854080000,
+    "GuiDuration": 16611193327,
+    "Speed": 1.0,
+    "Rigidity": false,
+    "MinNull": false,
+    "MaxInf": true,
+    "Signatures": [
+     [
+      0,
+      [
+       4,
+       4
+      ]
+     ]
+    ],
+    "StartState": 0,
+    "EndState": 1,
+    "StartDate": 0,
+    "HeightPercentage": 0.0,
+    "NodalSlotHeight": 100.0,
+    "QuantizationRate": 1.0,
+    "Zoom": 16128000.0,
+    "Center": 0,
+    "NodalCenter": [
+     -45.00079512796602,
+     397.7174537576002
+    ],
+    "NodalScale": 1.129243234657234,
+    "ViewMode": 1,
+    "SmallViewShown": true,
+    "HasSignature": true,
+    "Scenes": {
+     "List": [
+      {
+       "id": 1,
+       "Name": "Scene 1",
+       "Color": "Base1"
+      },
+      {
+       "id": 2,
+       "Name": "Scene 2",
+       "Color": "Base2"
+      }
+     ],
+     "LastId": 2
+    }
+   },
+   "StartTimeNode": {
+    "ObjectName": "Scenario::TimeSyncModel",
+    "id": 0,
+    "Metadata": {
+     "ScriptingName": "Sync.start",
+     "Comment": "",
+     "Color": "Gray",
+     "Label": "",
+     "Touched": true
+    },
+    "Date": 0,
+    "Events": [
+     0
+    ],
+    "MusicalSync": -1.0,
+    "AutoTrigger": false,
+    "Start": true,
+    "Active": false,
+    "Expression": " { true == false } "
+   },
+   "EndTimeNode": {
+    "ObjectName": "Scenario::TimeSyncModel",
+    "id": 1,
+    "Metadata": {
+     "ScriptingName": "Sync.end",
+     "Comment": "",
+     "Color": "Gray",
+     "Label": "",
+     "Touched": true
+    },
+    "Date": 11289600000,
+    "Events": [
+     1
+    ],
+    "MusicalSync": -1.0,
+    "AutoTrigger": false,
+    "Start": false,
+    "Active": true,
+    "Expression": " { true == false } "
+   },
+   "StartEvent": {
+    "ObjectName": "Scenario::EventModel",
+    "id": 0,
+    "Metadata": {
+     "ScriptingName": "Event.start",
+     "Comment": "",
+     "Color": "Emphasis4",
+     "Label": "",
+     "Touched": true
+    },
+    "TimeNode": 0,
+    "States": [
+     0
+    ],
+    "Condition": "",
+    "Date": 0,
+    "Offset": 0
+   },
+   "EndEvent": {
+    "ObjectName": "Scenario::EventModel",
+    "id": 1,
+    "Metadata": {
+     "ScriptingName": "Event.end",
+     "Comment": "",
+     "Color": "Emphasis4",
+     "Label": "",
+     "Touched": true
+    },
+    "TimeNode": 1,
+    "States": [
+     1
+    ],
+    "Condition": "",
+    "Date": 11289600000,
+    "Offset": 0
+   },
+   "StartState": {
+    "ObjectName": "Scenario::StateModel",
+    "id": 0,
+    "Metadata": {
+     "ScriptingName": "State.start",
+     "Comment": "",
+     "Color": "Base1",
+     "Label": "",
+     "Touched": true
+    },
+    "Event": 0,
+    "PreviousConstraint": null,
+    "NextConstraint": 0,
+    "HeightPercentage": 0.0,
+    "Messages": {
+     "Name": "",
+     "Accessors": [],
+     "Unit": "none",
+     "Previous": [],
+     "Following": [],
+     "User": null,
+     "Priorities": [
+      1,
+      2,
+      0
+     ]
+    },
+    "StateProcesses": []
+   },
+   "EndState": {
+    "ObjectName": "Scenario::StateModel",
+    "id": 1,
+    "Metadata": {
+     "ScriptingName": "State.end",
+     "Comment": "",
+     "Color": "Base1",
+     "Label": "",
+     "Touched": true
+    },
+    "Event": 1,
+    "PreviousConstraint": 0,
+    "NextConstraint": null,
+    "HeightPercentage": 0.0,
+    "Messages": {
+     "Name": "",
+     "Accessors": [],
+     "Unit": "none",
+     "Previous": [],
+     "Following": [],
+     "User": null,
+     "Priorities": [
+      1,
+      2,
+      0
+     ]
+    },
+    "StateProcesses": []
+   }
+  },
+  "Speed": 1.0,
+  "Cables": [],
+  "BusIntervals": []
+ },
+ "Plugins": [
+  {
+   "uuid": "1f923578-08c3-49be-9ba9-69c144ee2e32",
+   "Refresh": false,
+   "Reconnect": false,
+   "MidiRatio": 1.0
+  },
+  {
+   "uuid": "6e610e1f-9de2-4c36-90dd-0ef570002a21",
+   "RootNode": {},
+   "Children": []
+  }
+ ],
+ "Version": 5
+}

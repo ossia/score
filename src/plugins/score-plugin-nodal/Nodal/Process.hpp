@@ -68,7 +68,13 @@ public:
     return qobject_cast<const PortsModel*>(&p);
   }
 
+  //! Those of a lane of an effect sequencer, none elsewhere.
+  std::span<const Process::PortType> chainedSignals() const noexcept override;
+  const Process::Port* chainEnd(Process::PortType, bool input) const noexcept override;
+  score::Command* makeChainPort(Process::PortType) const override;
+  score::Command* chainStarted() const override;
   const Process::Port* innerPort(const Process::Port& port) const noexcept override;
+  bool usesOwnPorts() const noexcept override;
 
   //! Any number of ports of any type, after the audio ones. Inside, those of
   //! each side are the ports of a node: a PortsModel among the children.

@@ -36,6 +36,9 @@ firstInletOfType(const Process::ProcessModel& proc, Process::PortType type) noex
   for(auto* inlet : proc.inlets())
     if(inlet->type() == type && !qobject_cast<Process::ControlInlet*>(inlet))
       return inlet;
+  if(const auto host = proc.asHost())
+    if(const auto port = host->portOnDemand(type, true))
+      return qobject_cast<const Process::Inlet*>(port);
   for(auto* inlet : proc.inlets())
     if(inlet->type() == type)
       return inlet;
@@ -48,6 +51,9 @@ firstOutletOfType(const Process::ProcessModel& proc, Process::PortType type) noe
   for(auto* outlet : proc.outlets())
     if(outlet->type() == type && !qobject_cast<Process::ControlOutlet*>(outlet))
       return outlet;
+  if(const auto host = proc.asHost())
+    if(const auto port = host->portOnDemand(type, false))
+      return qobject_cast<const Process::Outlet*>(port);
   for(auto* outlet : proc.outlets())
     if(outlet->type() == type)
       return outlet;
@@ -305,9 +311,11 @@ void createProcessInCable(
     if(proc)
     {
       score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+      keepPickedName(*proc, dat.prettyName, context.app, disp);
       if(setup)
         setup(*proc, disp);
       insertProcessInCable(disp, context, model, *proc, cbl);
+      makeRoom(m, *proc, context);
       context.selectionStack.pushNewSelection({proc});
     }
     m.commit();
@@ -462,13 +470,13 @@ void createProcessBeforePort(
         *host, dat.key, dat.customData, positionBeforeChild(parentProcess));
     if(proc)
     {
+      score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+      keepPickedName(*proc, dat.prettyName, parent.context().app, disp);
       if(setup)
-      {
-        score::Dispatcher_T<Scenario::Command::Macro> disp{m};
         setup(*proc, disp);
-      }
       if(auto new_outlet = firstOutletOfType(*proc, p.type()))
         chainBeforeInlet(m, parent.model(), *new_outlet, p, *proc);
+      makeRoom(m, *proc, parent.context());
       parent.context().selectionStack.pushNewSelection({proc});
     }
     m.commit();
@@ -514,15 +522,15 @@ void createProcessAfterPort(
         *host, dat.key, dat.customData, positionAfterChild(parentProcess));
     if(proc)
     {
+      score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+      keepPickedName(*proc, dat.prettyName, parent.context().app, disp);
       if(setup)
-      {
-        score::Dispatcher_T<Scenario::Command::Macro> disp{m};
         setup(*proc, disp);
-      }
       auto [src, new_inlet]
           = matchOutletToNewProcess(parentProcess, p, *proc, tryOtherOutlets);
       if(new_inlet)
         chainAfterOutlet(m, parent.model(), *src, *new_inlet, *proc);
+      makeRoom(m, *proc, parent.context());
       parent.context().selectionStack.pushNewSelection({proc});
     }
     m.commit();

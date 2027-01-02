@@ -594,8 +594,9 @@ QVariant ObjectItemModel::data(const QModelIndex& index, int role) const
       }
       else if(auto stp = qobject_cast<Process::ProcessModel*>(sel))
       {
-        if(stp->metadata().touchedName())
-          return stp->metadata().getName();
+        if(const auto own = Process::nameInHost(*stp);
+           stp->metadata().touchedName() || own != stp->metadata().getName())
+          return own;
 
         auto name = stp->prettyName();
         if(name.isEmpty())

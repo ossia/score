@@ -227,6 +227,7 @@ score_plugin_scenario::factoryFamilies()
   using namespace Scenario::Command;
   return make_ptr_vector<
       score::InterfaceListBase, MoveEventList, CSPCoherencyCheckerList,
+      Process::InspectorExtensionList,
       DisplayedElementsToolPaletteFactoryList, TriggerCommandFactoryList,
       DisplayedElementsProviderList, DropHandlerList, IntervalDropHandlerList,
       IntervalResizerList, NodeBlockFactoryList>();

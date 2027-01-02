@@ -5,6 +5,7 @@
 
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/node_process.hpp>
+#include <ossia/dataflow/request_cuts.hpp>
 #include <ossia/detail/flat_set.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
@@ -101,6 +102,19 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! The date of the child in its own time; zero when stopped.
   [[nodiscard]] ossia::time_value child_date(const ossia::time_process& p) const noexcept;
 
+  //! What the child writes to addresses goes through @p gate, which outlives
+  //! it there; null for no gate.
+  void set_gate(const ossia::time_process& p, ossia::step_gate* gate) noexcept;
+
+  //! The child starts again wherever @p starts, which outlives it there, says so for the
+  //! next request, and counts its time from there. Null: it plays where its host is. Of
+  //! those which play with their host.
+  void set_starts(const ossia::time_process& p, const request_cuts* starts) noexcept;
+
+  //! An idle child gets no requests. It then goes on where its host is. Of those which
+  //! play with their host.
+  void set_idle(const ossia::time_process& p, bool idle) noexcept;
+
   //! Called on the execution thread when a child starts on its own (not with
   //! the host), and when it is asked to stop.
   std::function<void(const ossia::time_process*, bool)> on_child_running;
@@ -122,12 +136,17 @@ private:
     //! Started with the host, and ticked with its requests; otherwise in its
     //! own time, counted from `start`.
     bool with_host{};
+    bool idle{};
+    //! It was for the last request.
+    bool was_idle{};
     //! Its next token does not continue the last: it started, or was moved.
     bool jumped{};
     //! The host's date at which the child started.
     ossia::time_value start{};
     ossia::time_value date{};
     std::shared_ptr<progress> gui;
+    ossia::step_gate* gate{};
+    const request_cuts* starts{};
 
     void show(int64_t d) const noexcept
     {
@@ -153,6 +172,8 @@ public:
   void grow(storage& room);
 
 private:
+  void run_from_starts(
+      ossia::time_process& p, child_state& st, const ossia::token_request& req);
   child_state* find(const ossia::time_process& p) noexcept;
   const child_state* find(const ossia::time_process& p) const noexcept;
   void begin(

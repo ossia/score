@@ -1402,6 +1402,11 @@ score_add_gfx_process_test(preview_hub GfxPreviewHub.cpp)
 # rendering (persistent passes, persistent storage buffers).
 score_add_gfx_process_test(insert_keeps_state GfxInsertKeepsState.cpp)
 
+# The effect sequencers of textures and geometries: the node of a lane alone,
+# then the processes playing in a document, up to the pixels.
+score_add_gfx_test(effect_lane GfxEffectLane.cpp)
+score_add_gfx_process_test(effect_sequencer GfxEffectSequencer.cpp
+  score_plugin_nodal score_plugin_engine)
 # ... and a resize of the output still rebuilds what follows the output size.
 score_add_gfx_test(resize_follows_render_size GfxResizeFollowsRenderSize.cpp)
 
