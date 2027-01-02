@@ -41,6 +41,7 @@ set(HDRS
     Clips/Launcher/Operations.hpp
     Clips/Launcher/Performance.hpp
     Clips/Launcher/TimelineDrop.hpp
+    Clips/LocalTree/ScriptableClips.hpp
     Clips/Recording/TrackTakes.hpp
     Clips/Settings/ClipsSettings.hpp
     Clips/Thumbnail.hpp
@@ -94,6 +95,7 @@ set(SRCS
     Clips/Launcher/Performance.cpp
     Clips/Launcher/Play.cpp
     Clips/Launcher/TimelineDrop.cpp
+    Clips/LocalTree/ScriptableClips.cpp
     Clips/Recording/TrackTakes.cpp
     Clips/Settings/ClipsSettings.cpp
     Clips/Thumbnail.cpp

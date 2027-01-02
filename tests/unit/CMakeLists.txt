@@ -2586,6 +2586,10 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
       SOURCES ForwardingExecTest.cpp
       APP
       PLUGINS score_plugin_nodal score_plugin_midi score_plugin_avnd score_plugin_fx score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+    if(TARGET score_plugin_js)
+      target_link_libraries(test_unit_forwarding_exec PRIVATE score_plugin_js)
+      target_compile_definitions(test_unit_forwarding_exec PRIVATE SCORE_TEST_HAS_JS)
+    endif()
 
     # A document closed while it plays: its processes' MIDI inlets are
     # unregistered before the device explorer destroys the MIDI device.

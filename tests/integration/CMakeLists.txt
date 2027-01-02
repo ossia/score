@@ -423,6 +423,10 @@ if("SCORE_HAS_GPU_JS" IN_LIST _js_definitions)
     GUI
     PLUGINS score_plugin_scenario score_lib_process score_plugin_js
             score_plugin_gfx score_plugin_engine score_plugin_transport)
+  if(TARGET score_plugin_clips)
+    target_link_libraries(test_integration_texture_preview PRIVATE score_plugin_clips)
+    target_compile_definitions(test_integration_texture_preview PRIVATE SCORE_TEST_HAS_CLIPS)
+  endif()
   score_add_test(test_integration_gpu_javascript
     SOURCES GpuJavascriptTest.cpp
     GUI
@@ -1184,6 +1188,10 @@ if(TARGET score_plugin_fx)
     GUI
     PLUGINS score_plugin_fx score_plugin_engine score_plugin_scenario
             score_plugin_dataflow score_lib_process)
+  if(TARGET score_plugin_js)
+    target_link_libraries(test_integration_inlet_sources PRIVATE score_plugin_js)
+    target_compile_definitions(test_integration_inlet_sources PRIVATE SCORE_TEST_HAS_JS)
+  endif()
 endif()
 
 # Scenes and states while playing: what they set, and at which sample.
@@ -3461,6 +3469,32 @@ if(TARGET score_plugin_clips)
       PLUGINS score_plugin_nodal score_plugin_js score_plugin_clips score_plugin_midi score_plugin_fx
         score_plugin_engine score_plugin_scenario score_plugin_audio score_plugin_dataflow
         score_lib_process)
+  endif()
+
+  # Tracks and clips made and edited by scripts.
+  if(TARGET score_plugin_js)
+    if(TARGET score_plugin_midi AND TARGET score_plugin_media)
+      score_add_test(test_integration_speeds
+        SOURCES SpeedPlaybackTest.cpp
+        APP
+        PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario
+          score_plugin_midi score_plugin_media score_plugin_audio
+          score_plugin_engine score_lib_process)
+    endif()
+    score_add_test(test_integration_js_clips_api
+      SOURCES JsClipsApiTest.cpp
+      APP
+      PLUGINS score_plugin_js score_plugin_clips score_plugin_scenario score_plugin_media
+        score_plugin_engine score_lib_process)
+    # The sounds of clips, pads and lanes, in the presets of what has them.
+    if(TARGET score_plugin_nodal AND TARGET score_plugin_media)
+      score_add_test(test_integration_container_preset_files
+        SOURCES ContainerPresetFilesTest.cpp
+        APP
+        PLUGINS score_plugin_js score_plugin_clips score_plugin_nodal
+          score_plugin_library score_plugin_media score_plugin_scenario
+          score_lib_process)
+    endif()
   endif()
 endif()
 

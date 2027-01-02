@@ -2238,8 +2238,13 @@ TEST_CASE(
     auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
         *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
     REQUIRE(proc);
-    proc->setStream(stream);
+    // setStream starts prefetching before execution takes the window.
     source->fail = true;
+    proc->setStream(stream);
+    const auto prepared = proc->preparedWindow();
+    REQUIRE(prepared);
+    REQUIRE(waitFor([&] { return prepared->failures() || prepared->fills(); }));
+    CHECK(prepared->fills() == 0);
 
     auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
     plug.reload(true, score::test::base_interval(*doc));
@@ -2250,6 +2255,7 @@ TEST_CASE(
     auto n = std::dynamic_pointer_cast<dataset_node>(it->second->node);
     REQUIRE(n);
     auto& w = *n->window();
+    CHECK(n->window() == prepared);
 
     Logged log;
     auto& timer = doc->context().execTimer;

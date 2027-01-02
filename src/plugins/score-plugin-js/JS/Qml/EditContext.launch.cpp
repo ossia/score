@@ -177,12 +177,28 @@ bool EditJsContext::timeOption(
   return time.has_value();
 }
 
+std::optional<int> EditJsContext::newPlace(
+    double index, std::size_t count, const char* function) const
+{
+  if(index == -1.)
+    return int(count);
+  if(index >= 0. && index <= double(count) && index == std::trunc(index))
+    return int(index);
+  raise(QStringLiteral("Editor.%1: the index goes from 0 to %2, or is -1 for the end")
+            .arg(QLatin1String(function))
+            .arg(count));
+  return std::nullopt;
+}
+
 void EditJsContext::launch(QObject* obj, QJSValue options)
 {
   if(!readArguments("launch", {&obj}, {}, {&options}))
     return;
   obj = unwrap(obj);
-  auto itv = require<Scenario::IntervalModel>(obj, "launch", "an interval");
+  if(requestClip(obj, ClipRequest::Launch, options, "launch"))
+    return;
+  auto itv = require<Scenario::IntervalModel>(
+      obj, "launch", "an interval or a clip of a launcher");
   if(!itv || !readCtx())
     return;
 
@@ -263,12 +279,23 @@ void EditJsContext::launch(QObject* obj, QJSValue options)
     plug->execution().request_play_global(true);
 }
 
+void EditJsContext::release(QObject* obj)
+{
+  obj = unwrap(obj);
+  if(!requestClip(obj, ClipRequest::Release, {}, "release"))
+    raise(QStringLiteral("Editor.release: expected a clip of a launcher, got %1")
+              .arg(describeObject(obj)));
+}
+
 void EditJsContext::stop(QObject* obj, QJSValue options)
 {
   if(!readArguments("stop", {&obj}, {}, {&options}))
     return;
   obj = unwrap(obj);
-  auto itv = require<Scenario::IntervalModel>(obj, "stop", "an interval");
+  if(requestClip(obj, ClipRequest::Stop, options, "stop"))
+    return;
+  auto itv = require<Scenario::IntervalModel>(
+      obj, "stop", "an interval, a clip launcher or one of its clips");
   if(!itv || !readCtx())
     return;
   Execution::ScenarioComponentBase::StopOptions opt;

@@ -52,7 +52,7 @@ QString timeText(const Table& t, int64_t row, TimeUnit unit);
  *
  * The rows of a streamed table are read by pages on a worker thread when
  * they are shown; a cell reads as "…" until its page is there. The last
- * pages read are kept. At most maxReads pages are read at once; the pages
+ * pages asked for are kept. At most maxReads pages are read at once; the pages
  * asked for meanwhile wait, the last asked read first, the oldest dropped
  * past maxPages: a page scrolled away is not read. Nothing of a streamed
  * table can be edited.
@@ -119,6 +119,7 @@ private:
   TimeUnit m_unit{};
   RowList m_rows;
 
+  //! In request order, most recent last. Rows are null until the read finishes.
   mutable std::vector<Page> m_pages;
   //! Being read
   mutable std::vector<int64_t> m_pending;

@@ -15,6 +15,7 @@
 #include <Process/ProcessList.hpp>
 
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Scene/Scene.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
@@ -639,12 +640,14 @@ TEST_CASE(
       };
       auto replaced = [&] {
         REQUIRE(source.asHost()->childProcesses().size() == 4);
-        // Three cables inside, each with its own ends; none to the outside
-        CHECK(d.model.cables.size() == total - inner - 1 + 3);
+        // Three cables inside, each with its own ends
+        CHECK(d.model.cables.size() == total - inner + 3);
         CHECK(d.linked(childWithId(source, x.id().val()), childWithId(source, y.id().val())));
         CHECK(d.linked(childWithId(source, z.id().val()), childWithId(source, w.id().val())));
         CHECK(d.linked(childWithId(source, w.id().val()), childWithId(source, x.id().val())));
-        CHECK(outside.inlets().front()->cables().empty());
+        // The third one is the same in both: it stays with what it is linked to
+        CHECK(d.linked(childWithId(source, cId), outside));
+        CHECK(outside.inlets().front()->cables().size() == 1);
         CHECK(d.cablesAreSound());
       };
 

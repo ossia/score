@@ -9,6 +9,7 @@
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <ossia-qt/invoke.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/math/safe_math.hpp>
 
@@ -243,6 +244,9 @@ void TableModel::setStream(StreamPtr s, TimeUnit unit)
   m_unit = unit;
   m_rows.reset();
   m_pages.clear();
+  m_pages.reserve(maxPages);
+  m_pending.reserve(maxReads);
+  m_wanted.reserve(maxPages);
   retire();
   endResetModel();
 }
@@ -250,23 +254,29 @@ void TableModel::setStream(StreamPtr s, TimeUnit unit)
 const TableModel::Page* TableModel::page(int64_t row) const
 {
   const int64_t index = row / pageRows;
-  for(std::size_t i = 0; i < m_pages.size(); i++)
+  const auto it = std::ranges::find(m_pages, index, &Page::index);
+  if(it != m_pages.end())
   {
-    if(m_pages[i].index == index)
-    {
-      // The most recent last
-      if(i + 1 != m_pages.size())
-        std::rotate(m_pages.begin() + i, m_pages.begin() + i + 1, m_pages.end());
+    if(it + 1 != m_pages.end())
+      std::rotate(it, it + 1, m_pages.end());
+    if(m_pages.back().rows)
       return &m_pages.back();
-    }
   }
-  if(std::find(m_pending.begin(), m_pending.end(), index) != m_pending.end())
+  else
+  {
+    // Reserve the slot now: a slow read must not evict a newer request.
+    if(m_pages.size() == maxPages)
+    {
+      std::erase(m_wanted, m_pages.front().index);
+      m_pages.erase(m_pages.begin());
+    }
+    m_pages.push_back({index, {}});
+  }
+  if(ossia::contains(m_pending, index))
     return nullptr;
   // The last asked is read first: what is shown now
   std::erase(m_wanted, index);
   m_wanted.push_back(index);
-  if(m_wanted.size() > maxPages)
-    m_wanted.erase(m_wanted.begin());
   readPages();
   return nullptr;
 }
@@ -323,11 +333,15 @@ void TableModel::received(
     return;
   std::erase(m_pending, index);
   readPages();
-  if(!rows)
+  const auto it = std::ranges::find(m_pages, index, &Page::index);
+  if(it == m_pages.end())
     return;
-  if(m_pages.size() >= maxPages)
-    m_pages.erase(m_pages.begin());
-  m_pages.push_back({index, std::move(rows)});
+  if(!rows)
+  {
+    m_pages.erase(it);
+    return;
+  }
+  it->rows = std::move(rows);
 
   const int64_t first = index * pageRows;
   const int64_t last = std::min(first + pageRows, m_stream->schema.rows) - 1;
