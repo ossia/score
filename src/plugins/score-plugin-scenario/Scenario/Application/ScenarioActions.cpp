@@ -97,24 +97,42 @@ score::ActionConditionKey EnableWhenScenarioInterfaceInstantObject::static_key()
   return score::ActionConditionKey{"ScenarioInterfaceInstantObject"};
 }
 
+static bool isInstant(const QObject& element) noexcept
+{
+  return dynamic_cast<const ScenarioInterface*>(element.parent())
+         && (qobject_cast<const TimeSyncModel*>(&element)
+             || qobject_cast<const EventModel*>(&element)
+             || qobject_cast<const StateModel*>(&element));
+}
+
 void EnableWhenScenarioInterfaceInstantObject::action(
     score::ActionManager& mgr, score::MaybeDocument doc)
 {
-  if(!doc)
-  {
-    setEnabled(mgr, false);
-    return;
-  }
+  setEnabled(
+      mgr, doc
+               && ossia::any_of(
+                   doc->selectionStack.currentSelection(),
+                   [](const auto& obj) { return obj && isInstant(*obj); }));
+}
 
-  const auto& sel = doc->selectionStack.currentSelection();
-  auto res = ossia::any_of(sel, [](auto obj) {
-    auto ptr = obj.data();
-    return bool(dynamic_cast<const Scenario::TimeSyncModel*>(ptr))
-           || bool(dynamic_cast<const Scenario::EventModel*>(ptr))
-           || bool(dynamic_cast<const Scenario::StateModel*>(ptr));
-  });
+SplittableProcess::~SplittableProcess() = default;
 
-  setEnabled(mgr, res);
+EnableWhenFocusHasTools::EnableWhenFocusHasTools()
+    : score::FocusActionCondition{static_key()}
+{
+}
+
+score::ActionConditionKey EnableWhenFocusHasTools::static_key()
+{
+  return score::ActionConditionKey{"FocusHasTools"};
+}
+
+void EnableWhenFocusHasTools::action(score::ActionManager& mgr, score::MaybeDocument doc)
+{
+  const QObject* focused = doc ? doc->focus.get() : nullptr;
+  setEnabled(
+      mgr, dynamic_cast<const ScenarioInterface*>(focused)
+               || dynamic_cast<const SplittableProcess*>(focused));
 }
 
 EnableWhenScenarioInterfaceObject::EnableWhenScenarioInterfaceObject()

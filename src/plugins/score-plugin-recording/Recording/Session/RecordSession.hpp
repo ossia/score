@@ -8,6 +8,7 @@
 
 #include <State/Address.hpp>
 
+#include <Scenario/Application/TakeHost.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
 #include <ossia/detail/hash_map.hpp>
@@ -294,6 +295,25 @@ private:
   const Scenario::IntervalModel* m_takesBox{};
   //! Where the takes of ports go when not in their own box; null for there
   const Scenario::IntervalModel* takesBox(Scenario::Command::Macro& macro);
+  //! The closest process around the source which was asked to hold takes
+  [[nodiscard]] Scenario::TakeHostList::Found hostOf(const Source& s) const;
+  //! In the closest process around the source which was asked to hold takes
+  //! (Scenario::TakeHost): an interval made for this one; null without any
+  const Scenario::IntervalModel* hostedBox(
+      const Source& s, std::optional<Scenario::Command::Macro>& macro, int64_t start,
+      int64_t length, int64_t content);
+  //! Added to the dates of what `s` records to have them in an interval made by
+  //! hostedBox() for `start`
+  [[nodiscard]] int64_t hostedShift(const Source& s, int64_t start) const;
+  //! Those of addresses, in RecordOptions::takesHost: one interval for all
+  bool placeInHost(
+      Scenario::Command::Macro& macro, std::vector<AddressTake>& takes,
+      std::vector<FileTake>& files);
+  //! The intervals made by the last placement
+  std::vector<std::pair<const Scenario::TakeHost*, const Scenario::IntervalModel*>>
+      m_hosted;
+  //! The inlets they were recorded from, for the processes that hold them to play in
+  std::vector<std::pair<const Process::ProcessModel*, const Process::Port*>> m_hostedInlets;
   Scenario::Point m_point{};
   AddressPlacement m_placement{AddressPlacement::Automations};
   CurveOptions m_curves{};

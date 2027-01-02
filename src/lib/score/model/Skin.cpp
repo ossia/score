@@ -410,6 +410,8 @@ void Skin::loadCursors()
   CursorSpin = theme.cursor(CursorArtwork::Spin);
   CursorPlayFromHere = theme.cursor(CursorArtwork::PlayFromHere);
   CursorCreationMode = theme.cursor(CursorArtwork::CreationMode);
+  CursorFadeIn = theme.cursor(CursorArtwork::FadeIn);
+  CursorFadeOut = theme.cursor(CursorArtwork::FadeOut);
 }
 
 QCursor Skin::cursor(Qt::CursorShape shape) const noexcept

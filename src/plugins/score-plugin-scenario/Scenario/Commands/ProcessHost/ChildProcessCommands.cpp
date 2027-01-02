@@ -1571,14 +1571,20 @@ void ReparentProcess::undo(const score::DocumentContext& ctx) const
   }
 }
 
+Process::ProcessModel* ReparentProcess::process(const score::DocumentContext& ctx) const
+{
+  for(auto child : findObject(m_src, ctx).findChildren<Process::ProcessModel*>(
+          QString{}, Qt::FindDirectChildrenOnly))
+    if(child->id() == m_oldId)
+      return child;
+  return nullptr;
+}
+
 void ReparentProcess::redo(const score::DocumentContext& ctx) const
 {
   auto& src = findObject(m_src, ctx);
   auto& tgt = findObject(m_tgt, ctx);
-  Process::ProcessModel* proc{};
-  for(auto child : src.findChildren<Process::ProcessModel*>(QString{}, Qt::FindDirectChildrenOnly))
-    if(child->id() == m_oldId)
-      proc = child;
+  const auto proc = process(ctx);
   SCORE_ASSERT(proc);
 
   ProcessPlacement place{.position = m_newPos, .size = m_oldSize};

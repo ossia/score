@@ -84,7 +84,11 @@ private:
   void insertSnippet(QPointF nodePos, const QString& path) override;
   bool showsAllNodes() const noexcept override { return m_itemsToShow == AllItems; }
   QRectF canvasRect() const override { return boundingRect(); }
-  double fitWidth() const override;
+  //! For a slot, the center nearest to this one with which the nodes are in
+  //! sight, right of the zoom buttons, at the current zoom. The start of a node
+  //! that does not fit.
+  QPointF inSight(QPointF center) const override;
+  double toolsWidth() const noexcept override;
   void userMoved() override;
   void viewportChanged() override;
 

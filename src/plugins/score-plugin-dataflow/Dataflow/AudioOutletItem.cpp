@@ -7,6 +7,7 @@
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessContext.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
@@ -94,24 +95,23 @@ public:
     });
 
     m_propagate = new score::QGraphicsCheckBox{this};
-    m_propagate->setState(port.propagate());
+    m_propagate->setState(Process::isMarkedPropagated(port));
     // Inside the panel: a click on an item whose origin is outside closes it
     // (ProcessGraphicsView::checkAndRemoveCurrentDialog)
     m_propagate->setPos({1, propagateY});
     m_propagate->setToolTip(Process::PortWidgetSetup::propagateHelp(port));
     QObject::connect(m_propagate, &score::QGraphicsCheckBox::toggled, this, [this](bool b) {
-      if(b != m_port.propagate())
-        CommandDispatcher<>{m_ctx.commandStack}.submit<Process::SetPropagate>(m_port, b);
+      Process::setPropagates(m_port, b, m_ctx);
     });
     QObject::connect(
-        &port, &Process::AudioOutlet::propagateChanged, this, [this](bool b) {
-      m_propagate->setState(b);
-      scheduleRefresh();
-    });
+        &port, &Process::AudioOutlet::propagateChanged, this,
+        [this] { scheduleRefresh(); });
     QObject::connect(
         &port, &Process::Port::addressChanged, this, [this] { scheduleRefresh(); });
     QObject::connect(
         &port, &Process::Port::cablesChanged, this, [this] { scheduleRefresh(); });
+    QObject::connect(
+        &port, &Process::Port::cableSwitched, this, [this] { scheduleRefresh(); });
 
     refresh();
   }
@@ -175,6 +175,7 @@ private:
 
   void refresh()
   {
+    m_propagate->setState(Process::isMarkedPropagated(m_port));
     const auto& addr = m_port.address();
     const auto status = Process::AddressStatus::of(m_port, m_ctx);
     m_addressUnused = status.kind != Process::AddressStatus::Used;
@@ -391,7 +392,7 @@ void AudioOutletFactory::setupOutletInspector(
           drawer.widget));
 
   lay.addRow(drawer.widget);
-  drawer.setOpen(outlet.propagate() || outlet.address().isSet());
+  drawer.setOpen(Process::isMarkedPropagated(outlet) || outlet.address().isSet());
   drawer.openWithCables(port);
 }
 

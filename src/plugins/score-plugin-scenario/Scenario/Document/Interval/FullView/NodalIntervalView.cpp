@@ -82,6 +82,11 @@ void NodalIntervalView::addLiveTake(Process::LiveTake* t)
   // A take is no effect: a view of the effects of a box does not show it
   if(m_itemsToShow == ItemsToShow::OnlyEffects)
     return;
+  // In the node of the process it goes in
+  if(t->host && ossia::any_of(m_nodeItems, [t](const auto* n) {
+       return &n->model() == t->host && !n->model().folded();
+     }))
+    return;
   auto* item = new Process::LiveTakeNode{*t, m_container};
   QPointF pos;
   if(t->nodePosition)
@@ -127,9 +132,11 @@ NodalIntervalView::NodalIntervalView(
       continue;
     setupNode(new Process::NodeItem{proc, m_context, r, m_container});
   }
+  updateBlocks();
   // No viewport stored (a new canvas): it follows its nodes, see
   // recenterRelativeToView.
   m_autoCenter = !m_model.nodalCenter() && m_model.legacyNodalOffset().isNull();
+  m_keepInSight = m_itemsToShow == ItemsToShow::OnlyEffects;
   m_model.processes.added.connect<&NodalIntervalView::on_processAdded>(*this);
   {
     auto& live = Process::LiveTakes::instance();
@@ -324,13 +331,6 @@ std::pair<double, double> NodalIntervalView::shownSpan() const
       std::clamp(std::max(viewLeft, viewRight), r.left(), r.right())};
 }
 
-double NodalIntervalView::fitWidth() const
-{
-  // Only a part of a long slot is in sight
-  const auto [from, to] = shownSpan();
-  return to > from ? to - from : boundingRect().width();
-}
-
 void NodalIntervalView::pickInitialViewport()
 {
   // First time this canvas is shown. Documents saved before the center was
@@ -363,6 +363,35 @@ void NodalIntervalView::pickInitialViewport()
   }
   const_cast<IntervalModel&>(m_model).setNodalCenter(center);
   placeContainer(center);
+}
+
+double NodalIntervalView::toolsWidth() const noexcept
+{
+  return m_keepInSight ? zoomButtonsWidth(m_zoomItem) : 0.;
+}
+
+QPointF NodalIntervalView::inSight(QPointF center) const
+{
+  const QRectF nodes = nodesRect();
+  const QRectF slot = boundingRect();
+  const auto [from, to] = shownSpan();
+  if(!m_keepInSight || nodes.isEmpty() || slot.isEmpty() || !(to > from))
+    return center;
+
+  const double z = zoom();
+  const QPointF at = viewportCenter() + (nodes.topLeft() - center) * z;
+  // What brings [pos, pos + size] in [lo, hi]
+  const auto shift = [&](double pos, double size, double lo, double hi) {
+    if(size <= hi - lo)
+      return std::clamp(pos, lo, hi - size) - pos;
+    // Several nodes: the user chose which ones show
+    return m_nodeItems.size() == 1 ? lo - pos : 0.;
+  };
+  return center
+         - QPointF{
+               shift(at.x(), nodes.width() * z, from + zoomButtonsWidth(m_zoomItem), to),
+               shift(at.y(), nodes.height() * z, slot.top(), slot.bottom())}
+               / z;
 }
 
 void NodalIntervalView::storeCenterFromContainer()
@@ -782,8 +811,12 @@ void NodalIntervalView::setupNode(Process::NodeItem* item)
     else if(m_nodeToShow == item)
       showNode(*item);
   });
-  connect(
-      item, &Process::NodeItem::dropReceived, this, &NodalIntervalView::on_dropOnNode);
+  // On the inputs or the outputs of a clip, it is dropped in the clip.
+  if(Process::ownedByHost(item->model()))
+    item->setAcceptDrops(false);
+  else
+    connect(
+        item, &Process::NodeItem::dropReceived, this, &NodalIntervalView::on_dropOnNode);
   item->dropOnCableHandler
       = [this](
             const Process::ProcessModel& proc, const Process::Cable& cbl,

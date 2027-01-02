@@ -141,10 +141,13 @@ void TimeSyncView::setMoving(bool arg)
 
 void TimeSyncView::setTriggerActive(bool b)
 {
-  if(b)
-    m_text.setPos(-m_text.boundingRect().width() / 2, -40);
-  else
-    m_text.setPos(-m_text.boundingRect().width() / 2, -20);
+  m_triggerActive = b;
+  placeLabel();
+}
+
+void TimeSyncView::placeLabel()
+{
+  m_text.setPos(-m_text.boundingRect().width() / 2, m_triggerActive ? -40. : -20.);
 }
 
 void TimeSyncView::setSelected(bool selected)
@@ -163,9 +166,7 @@ void TimeSyncView::changeColor(const score::Brush& newColor)
 void TimeSyncView::setLabel(const QString& s)
 {
   m_text.setText(s);
-
-  // Used to re-set the text position
-  setTriggerActive(m_text.pos().y() == -40);
+  placeLabel();
 }
 
 void TimeSyncView::mousePressEvent(QGraphicsSceneMouseEvent* event)

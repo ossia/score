@@ -153,6 +153,8 @@ StateComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel& pr
           onode->set_mute(true);
         ctx.setup.register_node(proc, onode);
       }
+      if(isRestartable(proc))
+        plug->setRestartable(true);
 
       setupNodeStateUpdates(proc, *plug, ctx, this);
 

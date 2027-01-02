@@ -65,6 +65,7 @@
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -404,7 +405,7 @@ TEST_CASE("Scripts create, list and remove hosted processes", "[integration][js]
     auto nodal = qobject_cast<Process::ProcessModel*>(eval("n").toQObject());
     REQUIRE(nodal);
     REQUIRE(nodal->asHost());
-    CHECK(nodal->asHost()->childProcesses().size() == 1);
+    CHECK(score::test::added_in(nodal->asHost()->childProcesses()) == 1);
 
     eval("Score.remove(s)");
     CHECK(js->children.size() == 1);

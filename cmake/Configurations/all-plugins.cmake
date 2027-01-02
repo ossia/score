@@ -28,6 +28,7 @@ if(CMAKE_SYSTEM_NAME MATCHES Emscripten)
   score-plugin-media
 
   score-plugin-gfx
+  score-plugin-clips
   score-plugin-js
   score-plugin-midi
   score-plugin-recording
@@ -79,6 +80,7 @@ else()
   score-plugin-gfx
   score-plugin-packagemanager
 
+  score-plugin-clips
   score-plugin-js
 
 

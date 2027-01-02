@@ -172,9 +172,25 @@ void LayerPresenter::on_focusChanged() { }
 void LayerPresenter::setFullView() { }
 void LayerPresenter::setAlone() { }
 
+std::optional<std::pair<double, double>>
+LayerPresenter::takeRow(const TimeVal&, const TimeVal&) const
+{
+  return {};
+}
+
 double LayerPresenter::minimumAloneHeight() const
 {
   return 0.;
+}
+
+void LayerPresenter::setContentFirst(bool b) noexcept
+{
+  m_contentFirst = b;
+}
+
+bool LayerPresenter::takesMouse(QPointF) const
+{
+  return true;
 }
 
 bool LayerPresenter::copy()

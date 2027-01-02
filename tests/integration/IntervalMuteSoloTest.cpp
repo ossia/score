@@ -51,6 +51,7 @@
 
 #include <QApplication>
 
+#include <score_test/PlayedBy.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -569,7 +570,7 @@ TEST_CASE("A muted patch that comes back is muted", "[integration][nodal][mute][
     CHECK(component(back)->OSSIAProcess().unmuted());
     score::test::run_exec(plug);
     CHECK(!component(back)->OSSIAProcess().unmuted());
-    REQUIRE(back.nodes.size() == 2);
+    REQUIRE(score::test::added_in(back.nodes) == 2);
     for(const auto& node : back.nodes)
       CHECK(!component(node)->OSSIAProcess().unmuted());
     plug.clear();
@@ -716,7 +717,7 @@ TEST_CASE(
     REQUIRE(load);
     CommandDispatcher<>{doc->context().commandStack}.submit(load);
     // The child that the preset has too is kept
-    CHECK(patch.nodes.size() == 1);
+    CHECK(score::test::added_in(patch.nodes) == 1);
     CHECK(sdoc.busIntervals.size() == 2);
 
     doc->commandStack().undo();

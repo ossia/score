@@ -47,6 +47,7 @@
 #include <libremidi/writer.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DroppedFiles.hpp>
 #include <score_test/Execution.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
@@ -204,6 +205,7 @@ TEST_CASE(
     DYNAMIC_SECTION("for " << name(origin))
     {
       score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+        score::test::files_become_processes(ctx);
         auto* doc = score::test::new_document(ctx);
         REQUIRE(doc);
         auto& scenario = score::test::base_scenario(*doc);

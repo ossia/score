@@ -1,6 +1,11 @@
 // The speed of an interval is played with during a performance: it is not an
 // edit, and a stop sets it back to 1.
 
+#include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Process.hpp>
+
+#include <Scenario/Commands/Cohesion/InterpolateMacro.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -10,12 +15,15 @@
 
 #include <Inspector/InspectorWidgetList.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/TimeMode.hpp>
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -41,7 +49,7 @@ Scenario::IntervalModel& add_interval(score::Document& doc)
 {
   auto& scenar = score::test::base_scenario(doc);
   Scenario::Command::Macro m{
-      new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+      new Scenario::Command::AddMultipleProcessesToIntervalMacro, doc.context()};
   auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(100), 0.2});
   auto& itv = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(5000), 0.2});
   m.commit();
@@ -288,5 +296,39 @@ TEST_CASE("Stopped and reverse speeds survive a document round trip", "[integrat
     };
     SECTION("JSON") { check(score::test::reload_via_json(ctx, *doc)); }
     SECTION("DataStream") { check(score::test::reload_via_bytes(ctx, *doc)); }
+  });
+}
+
+TEST_CASE("The inspector of an interval has the outlets of what goes through it", "[interval][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = add_interval(*doc);
+    Scenario::IntervalInspectorWidget w{
+        ctx.interfaces<Inspector::InspectorWidgetList>(), itv, doc->context()};
+    w.show();
+    const auto shown = [&] {
+      const auto labels = w.findChildren<QLabel*>();
+      return ossia::any_of(labels, [](auto l) { return l->text() == "MIDI Out"; });
+    };
+    CHECK_FALSE(shown());
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddMultipleProcessesToIntervalMacro, doc->context()};
+    m.createProcessInNewSlot(
+        itv,
+        UuidKey<Process::ProcessModel>::fromString(
+            QString{"c189e507-3afa-4a53-9369-e38860e6bb2d"}),
+        {});
+    m.commit();
+    score::test::settle();
+    CHECK(shown());
+    doc->commandStack().undo();
+    score::test::settle();
+    CHECK_FALSE(shown());
+    // The inspector goes away after its interval
+    while(doc->commandStack().canUndo())
+      doc->commandStack().undo();
+    score::test::settle();
   });
 }

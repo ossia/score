@@ -182,6 +182,21 @@ SCORE_LIB_PROCESS_EXPORT bool isInMixedGraph(const Outlet& outlet) noexcept;
 SCORE_LIB_PROCESS_EXPORT bool isPropagated(const Outlet& outlet) noexcept;
 
 //! Whether what this outlet propagates goes to the parent. Not once a cable that is
-//! on takes it to the outputs of the clip it is in: only the cable counts then.
+//! on takes it to the outputs of what it is in: only the cable counts then.
 SCORE_LIB_PROCESS_EXPORT bool isSentToParent(const Outlet& outlet) noexcept;
+
+//! Whether a cable that is on takes what comes out of the outlet to the node of the
+//! outputs of what its process is in.
+SCORE_LIB_PROCESS_EXPORT bool isCabledToOutputs(const Outlet& outlet) noexcept;
+
+//! Whether what its process is in has such a node.
+SCORE_LIB_PROCESS_EXPORT bool leavesByOutputs(const Outlet& outlet) noexcept;
+
+//! What the user reads and sets as Propagate: where there is a node of the outputs, it
+//! is the cable to it. One undo step, none when nothing changes.
+//! @{
+SCORE_LIB_PROCESS_EXPORT bool isMarkedPropagated(const Outlet& outlet) noexcept;
+SCORE_LIB_PROCESS_EXPORT void setPropagates(
+    const Outlet& outlet, bool propagates, const score::DocumentContext& ctx);
+//! @}
 }

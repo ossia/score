@@ -5,6 +5,7 @@
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
+#include <Scenario/Application/ProcessAddedHandler.hpp>
 #include <Scenario/Commands/Cohesion/CreateCurves.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
@@ -19,11 +20,15 @@
 
 #include <Automation/AutomationModel.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/Outputs.hpp>
+#include <Dataflow/UserPorts.hpp>
 #include <LocalTree/ScriptableReference.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 
 #include <score_plugin_scenario_commands_files.hpp>
+
+#include <ossia/detail/algorithms.hpp>
 
 namespace Scenario
 {
@@ -106,10 +111,7 @@ Process::ProcessModel* Macro::createProcess(
 {
   auto process_cmd = new AddOnlyProcessToInterval{interval, key, data, pos};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
-    return &(*it);
-  return nullptr;
+  return created(interval, process_cmd->processId());
 }
 
 Process::ProcessModel* Macro::createProcess(
@@ -118,16 +120,14 @@ Process::ProcessModel* Macro::createProcess(
   auto process_cmd
       = new AddOnlyProcessToInterval{interval, data.key, data.customData, pos};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
+  const auto p = created(interval, process_cmd->processId());
+  if(p)
   {
-    auto& p = *it;
     if(!data.prettyName.isEmpty())
-      m.submit(new ChangeElementName<Process::ProcessModel>(p, data.prettyName));
-    begin(p);
-    return &p;
+      m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
   }
-  return nullptr;
+  return p;
 }
 
 void Macro::begin(const Process::ProcessModel& proc)
@@ -233,12 +233,7 @@ Macro::loadProcess(const IntervalModel& interval, const rapidjson::Value& procda
   auto process_cmd
       = new LoadOnlyLayerInInterval{interval, Process::newProcessId(interval.processes), procdata};
   m.submit(process_cmd);
-  auto it = interval.processes.find(process_cmd->processId());
-  if(it != interval.processes.end())
-  {
-    return &(*it);
-  }
-  return nullptr;
+  return added(interval, process_cmd->processId());
 }
 
 Process::ProcessModel*
@@ -284,9 +279,10 @@ Process::ProcessModel* Macro::createChildProcess(
     return nullptr;
   auto cmd = new AddChildProcess{host, key, data, pos};
   m.submit(cmd);
-  auto& children = h->childProcesses();
-  auto it = children.find(cmd->processId());
-  return it != children.end() ? &*it : nullptr;
+  const auto proc = hosted(host, cmd->processId());
+  if(proc)
+    showOwnPorts(*proc);
+  return proc;
 }
 
 Process::ProcessModel* Macro::createChildProcess(
@@ -386,7 +382,13 @@ Macro::duplicateProcess(const IntervalModel& itv, const Process::ProcessModel& p
 {
   auto cmd = new DuplicateOnlyProcessToInterval{itv, process};
   m.submit(cmd);
-  return itv.processes.at(cmd->processId());
+  auto& copy = *added(itv, cmd->processId());
+  const auto& from = process.outlets();
+  const auto& to = copy.outlets();
+  for(std::size_t i = 0; i < std::min(from.size(), to.size()); i++)
+    if(Process::isCabledToOutputs(*from[i]) && !to[i]->propagate())
+      m.submit(new Process::SetPropagate{*to[i], true});
+  return copy;
 }
 
 void Macro::pasteProcesses(
@@ -394,6 +396,8 @@ void Macro::pasteProcesses(
 {
   auto cmd = new PasteProcessesInInterval{copy, interval, mode, pos};
   m.submit(cmd);
+  for(const auto& id : cmd->processIds())
+    added(interval, id);
 }
 
 void Macro::pasteElements(
@@ -422,8 +426,11 @@ void Macro::moveProcess(
     const IntervalModel& old_interval, const IntervalModel& new_interval,
     const Id<Process::ProcessModel>& proc)
 {
+  if(const auto it = old_interval.processes.find(proc); it != old_interval.processes.end())
+    Dataflow::leaveOutputs(*this, *it);
   auto cmd = new Command::MoveProcess(old_interval, new_interval, proc);
   m.submit(cmd);
+  added(new_interval, cmd->newProcessId());
 }
 
 void Macro::moveSlot(
@@ -440,10 +447,14 @@ void Macro::moveSlot(
   new_slot.height = old_slot.height;
   for(auto& proc : old_procs)
   {
+    if(const auto it = old_interval.processes.find(proc);
+       it != old_interval.processes.end())
+      Dataflow::leaveOutputs(*this, *it);
     auto cmd = new Command::MoveProcess(old_interval, new_interval, proc, false);
     m.submit(cmd);
     const auto& old_id = cmd->oldProcessId();
     const auto& new_id = cmd->newProcessId();
+    added(new_interval, new_id);
 
     if(old_id == old_slot.frontProcess)
     {
@@ -628,7 +639,120 @@ void Macro::setIntervalMax(const IntervalModel& itv, const TimeVal& dur, bool in
 
 void Macro::submit(score::Command* cmd)
 {
+  const auto& ctx = m.stack().context();
+  if(const auto move = dynamic_cast<const ReparentProcess*>(cmd))
+  {
+    if(const auto process = move->process(ctx))
+      Dataflow::leaveOutputs(*this, *process);
+    m.submit(cmd);
+    const auto target = move->target().try_find<QObject>(ctx);
+    if(const auto interval = qobject_cast<const IntervalModel*>(target))
+      added(*interval, move->newProcessId());
+    else if(const auto host = qobject_cast<const Process::ProcessModel*>(target))
+      hosted(*host, move->newProcessId());
+    return;
+  }
   m.submit(cmd);
+  if(const auto paste = dynamic_cast<const PasteChildProcesses*>(cmd))
+    if(const auto host = paste->host().try_find(ctx))
+      for(const auto& id : paste->processIds())
+        hosted(*host, id);
+  if(const auto copy = dynamic_cast<const DuplicateOnlyProcessToInterval*>(cmd))
+    if(const auto interval = copy->intervalPath().try_find(ctx))
+      added(*interval, copy->processId());
+}
+
+static Process::ProcessModel* note(
+    auto& list, const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  const auto proc = interval.processes.find(id);
+  if(proc == interval.processes.end())
+    return nullptr;
+  auto it = ossia::find_if(list, [&](const auto& a) { return a.interval == &interval; });
+  if(it == list.end())
+  {
+    it = list.emplace(list.end());
+    it->interval = &interval;
+  }
+  it->processes.push_back(&*proc);
+  return &*proc;
+}
+
+Process::ProcessModel*
+Macro::added(const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  return note(m_added, interval, id);
+}
+
+Process::ProcessModel*
+Macro::created(const IntervalModel& interval, const Id<Process::ProcessModel>& id)
+{
+  note(m_created, interval, id);
+  const auto proc = added(interval, id);
+  if(proc)
+    showOwnPorts(*proc);
+  return proc;
+}
+
+Process::ProcessModel*
+Macro::hosted(const Process::ProcessModel& host, const Id<Process::ProcessModel>& id)
+{
+  const auto h = host.asHost();
+  if(!h)
+    return nullptr;
+  auto& children = h->childProcesses();
+  const auto proc = children.find(id);
+  if(proc == children.end())
+    return nullptr;
+  auto it = ossia::find_if(m_hosted, [&](const auto& a) { return a.host == &host; });
+  if(it == m_hosted.end())
+    it = m_hosted.insert(it, Hosted{&host, {}});
+  it->processes.push_back(&*proc);
+  return &*proc;
+}
+
+void Macro::showOwnPorts(const Process::ProcessModel& proc)
+{
+  const auto ports = dynamic_cast<const Dataflow::UserPortList*>(proc.userPorts());
+  if(!ports)
+    return;
+  for(const bool input : {true, false})
+    if(const auto cmd = ports->makeOwnPortInside(input))
+      m.submit(cmd);
+}
+
+void Macro::completeAdded()
+{
+  const auto& handlers
+      = m.stack().context().app.interfaces<Scenario::ProcessAddedHandlerList>();
+  std::vector<const Process::ProcessModel*> processes;
+  const auto complete = [&](std::vector<Added>& list, auto handle) {
+    for(const auto& [interval, procs] : std::exchange(list, {}))
+    {
+      if(!interval)
+        continue;
+      processes.clear();
+      for(const auto& p : procs)
+        if(p)
+          processes.push_back(p);
+      if(!processes.empty())
+        for(auto& handler : handlers)
+          (handler.*handle)(*this, *interval, processes);
+    }
+  };
+  complete(m_created, &ProcessAddedHandler::created);
+  complete(m_added, &ProcessAddedHandler::added);
+
+  for(const auto& [host, procs] : std::exchange(m_hosted, {}))
+  {
+    if(!host)
+      continue;
+    processes.clear();
+    for(const auto& p : procs)
+      if(p && p->parent() == host && !ossia::contains(processes, p.data()))
+        processes.push_back(p);
+    Dataflow::cableAdded(*this, *host->asHost(), processes);
+  }
 }
 
 void Macro::addApplied(score::Command* cmd)
@@ -638,6 +762,7 @@ void Macro::addApplied(score::Command* cmd)
 
 void Macro::commit()
 {
+  completeAdded();
   m.commit();
 }
 

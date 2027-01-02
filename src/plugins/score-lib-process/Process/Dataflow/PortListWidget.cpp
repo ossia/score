@@ -1659,17 +1659,15 @@ PortAddressComboBox* PortWidgetSetup::setupAddressPort(
     setupPropagate(*outlet, ctx, *drawer.layout, drawer.widget);
   addConnections(port, ctx, drawer);
   lay.addRow(drawer.widget);
-  drawer.setOpen(propagates && outlet->propagate());
+  drawer.setOpen(propagates && isMarkedPropagated(*outlet));
   drawer.openWithCables(port);
   return combo;
 }
 
 QString PortWidgetSetup::propagateHelp(const Process::Outlet& outlet)
 {
-  if(isInMixedGraph(outlet))
-    return QObject::tr(
-        "Play this output in its lane or its pad, without a cable.\n"
-        "Once it has a cable, only the cable counts.");
+  if(leavesByOutputs(outlet))
+    return QObject::tr("Cable this output to Outputs");
   return QObject::tr("Send this output to the parent interval");
 }
 
@@ -1680,13 +1678,21 @@ void PortWidgetSetup::setupPropagate(
   auto cb = new QCheckBox{parent};
   cb->setObjectName(QStringLiteral("Propagate"));
   score::setHelp(cb, QObject::tr("Propagate"), propagateHelp(outlet));
-  cb->setChecked(outlet.propagate());
+  cb->setChecked(isMarkedPropagated(outlet));
   lay.addRow(QObject::tr("Propagate"), cb, nullptr);
   QObject::connect(cb, &QCheckBox::toggled, &outlet, [&ctx, &outlet](bool ok) {
-    if(ok != outlet.propagate())
-      CommandDispatcher<>{ctx.commandStack}.submit<SetPropagate>(outlet, ok);
+    setPropagates(outlet, ok, ctx);
   });
-  QObject::connect(&outlet, &Outlet::propagateChanged, cb, &QCheckBox::setChecked);
+  // Some are queued: it can go away before
+  const auto sync = [outlet = QPointer{&outlet}, cb] {
+    if(!outlet)
+      return;
+    const QSignalBlocker block{cb};
+    cb->setChecked(isMarkedPropagated(*outlet));
+  };
+  QObject::connect(&outlet, &Outlet::propagateChanged, cb, sync);
+  QObject::connect(&outlet, &Port::cablesChanged, cb, sync, Qt::QueuedConnection);
+  QObject::connect(&outlet, &Port::cableSwitched, cb, sync, Qt::QueuedConnection);
 }
 
 void PortWidgetSetup::setupAlone(

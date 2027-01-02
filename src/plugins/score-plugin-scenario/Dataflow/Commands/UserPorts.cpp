@@ -2,7 +2,10 @@
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Process.hpp>
 
+#include <Process/Dataflow/Cable.hpp>
+
 #include <Dataflow/Commands/UserPorts.hpp>
+#include <Dataflow/Outputs.hpp>
 #include <Dataflow/UserPorts.hpp>
 
 #include <score/document/DocumentContext.hpp>
@@ -70,6 +73,15 @@ RemoveUserPort::RemoveUserPort(
     sides.push_back(inner);
   m_counterpart = ports.saveCounterpart(port);
   m_cables = saveCables(sides, ctx);
+  if(!m_input && !proc.asHost())
+    for(const auto inner : ports.counterparts(port))
+      if(isOfOutputs(*inner))
+        for(const auto& path : inner->cables())
+          if(const auto cable = path.try_find(ctx); cable && cable->enabled())
+            if(const auto source = qobject_cast<const Process::Outlet*>(
+                   cable->source().try_find(ctx));
+               source && !source->propagate())
+              m_propagated.emplace_back(*source);
 
   DataStreamReader s{&m_port};
   Process::save_port(s, port);
@@ -81,10 +93,16 @@ void RemoveUserPort::redo(const score::DocumentContext& ctx) const
   auto& ports = userPorts(m_path, ctx);
   if(auto port = ports.find(m_input, m_id))
     ports.remove(*port);
+  for(const auto& path : m_propagated)
+    if(const auto outlet = path.try_find(ctx))
+      outlet->setPropagate(true);
 }
 
 void RemoveUserPort::undo(const score::DocumentContext& ctx) const
 {
+  for(const auto& path : m_propagated)
+    if(const auto outlet = path.try_find(ctx))
+      outlet->setPropagate(false);
   auto& ports = userPorts(m_path, ctx);
   auto& proc = m_path.find(ctx);
   DataStreamWriter s{m_port};
@@ -103,11 +121,39 @@ void RemoveUserPort::undo(const score::DocumentContext& ctx) const
 
 void RemoveUserPort::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_id << m_port << m_cables << m_counterpart << m_position << m_input;
+  s << m_path << m_id << m_port << m_cables << m_counterpart << m_propagated << m_position
+    << m_input;
 }
 
 void RemoveUserPort::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_id >> m_port >> m_cables >> m_counterpart >> m_position >> m_input;
+  s >> m_path >> m_id >> m_port >> m_cables >> m_counterpart >> m_propagated >> m_position
+      >> m_input;
+}
+
+AddOwnPortInside::AddOwnPortInside(const Process::ProcessModel& proc, bool input)
+    : m_path{proc}
+    , m_input{input}
+{
+}
+
+void AddOwnPortInside::undo(const score::DocumentContext& ctx) const
+{
+  userPorts(m_path, ctx).setOwnPortInside(m_input, false);
+}
+
+void AddOwnPortInside::redo(const score::DocumentContext& ctx) const
+{
+  userPorts(m_path, ctx).setOwnPortInside(m_input, true);
+}
+
+void AddOwnPortInside::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path << m_input;
+}
+
+void AddOwnPortInside::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_path >> m_input;
 }
 }

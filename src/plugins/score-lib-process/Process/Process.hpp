@@ -445,7 +445,6 @@ private:
   QString m_processUIPlacement;
   std::shared_ptr<Monitor> m_monitor;
   bool m_loops{};
-  bool m_muted{};
   bool m_scriptable{};
   bool m_executing{};
   FoldMode m_foldMode{FoldMode::Auto};

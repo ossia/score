@@ -62,7 +62,7 @@ Process::Port* PortsBlock::find(const Process::Port& port) const noexcept
 QPointF PortsBlock::place(
     const Processes& processes, bool inputs, const score::DocumentContext& ctx)
 {
-  if(processes.empty())
+  if(ossia::all_of(processes, [](const auto& p) { return p.madeByParent(); }))
     return {inputs ? 0. : 400., 40.};
   double left = std::numeric_limits<double>::max(), right = -left, top = left;
   // Until its node is shown, the size of a process is not known
@@ -72,6 +72,8 @@ QPointF PortsBlock::place(
   };
   for(auto& p : processes)
   {
+    if(p.madeByParent())
+      continue;
     left = std::min(left, p.position().x());
     top = std::min(top, p.position().y());
     if(inputs)

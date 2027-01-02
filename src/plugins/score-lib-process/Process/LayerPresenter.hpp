@@ -73,11 +73,23 @@ public:
   virtual bool selectAll();
   virtual bool deselectAll();
 
+  //! In an open clip, whose handles are over the layers: they only take the mouse
+  //! where takesMouse says no, and the nearest of what is under it is taken.
+  void setContentFirst(bool) noexcept;
+  [[nodiscard]] bool contentFirst() const noexcept { return m_contentFirst; }
+  //! Whether something of the content would be taken there, rather than its
+  //! background
+  [[nodiscard]] virtual bool takesMouse(QPointF scenePos) const;
+
   virtual void setWidth(qreal width, qreal defaultWidth) = 0;
   //! There is something to see and edit after the duration of the process: the
   //! start offset, which moves the view back, is added to its width.
   [[nodiscard]] virtual bool goesOnAfterEnd() const noexcept { return false; }
   virtual void setHeight(qreal height) = 0;
+  //! Where a take recorded in the process between these dates is shown while it
+  //! records: its top and its height in the view. None: over all of the view.
+  [[nodiscard]] virtual std::optional<std::pair<double, double>>
+  takeRow(const TimeVal& start, const TimeVal& end) const;
 
   virtual void putToFront() = 0;
   virtual void putBehind() = 0;
@@ -121,6 +133,7 @@ private:
   void deselectOthers();
 
   bool m_focus{false};
+  bool m_contentFirst{false};
 };
 }
 

@@ -54,6 +54,9 @@ public:
 
   //! Whether an execution exists, playing or paused.
   bool has_execution() const noexcept;
+  //! While something plays, only the intervals of a scenario can be started and
+  //! stopped alone: those of a clip or of a loop follow what holds them.
+  bool can_play_interval(const Scenario::IntervalModel&) const noexcept;
 
   //! The interval execution_time() is a date in: the root of what plays, or
   //! of the current document when nothing does.

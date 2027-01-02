@@ -230,6 +230,7 @@ struct ForwardStock
   {
     for(auto outlet : host.findChildren<Process::Outlet*>())
       if(outlet->propagate() && outlet->parent() != &host
+         && !qobject_cast<const Scenario::IntervalModel*>(outlet->parent())
          && ossia::nodes::forward_node::is_lazy(portKind(outlet->type())))
         return make(host, ctx);
     return {};

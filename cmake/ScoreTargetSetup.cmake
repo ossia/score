@@ -18,6 +18,7 @@ set(SCORE_PLUGIN_API_TARGETS
   score_plugin_audio
   score_plugin_automation
   score_plugin_avnd
+  score_plugin_clips
   score_plugin_curve
   score_plugin_dataflow
   score_plugin_dataset

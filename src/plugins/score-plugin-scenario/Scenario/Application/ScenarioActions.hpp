@@ -2,6 +2,7 @@
 #include <Process/Actions/ProcessActions.hpp>
 #include <Process/Layer/LayerContextMenu.hpp>
 
+#include <Scenario/Application/SplittableProcess.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -17,6 +18,18 @@ SCORE_PLUGIN_SCENARIO_EXPORT const Scenario::ScenarioInterface*
 focusedScenarioInterface(const score::DocumentContext& ctx);
 SCORE_PLUGIN_SCENARIO_EXPORT const Scenario::ProcessModel*
 focusedScenarioModel(const score::DocumentContext& ctx);
+
+//! What the Select tool is for: a scenario, or what has the Split tool to leave.
+class EnableWhenFocusHasTools final : public score::FocusActionCondition
+{
+public:
+  EnableWhenFocusHasTools();
+
+  static score::ActionConditionKey static_key();
+
+private:
+  void action(score::ActionManager& mgr, score::MaybeDocument doc) override;
+};
 
 //! Anything in a scenario model
 class SCORE_PLUGIN_SCENARIO_EXPORT EnableWhenScenarioModelObject final
@@ -61,6 +74,7 @@ SCORE_DECLARE_DOCUMENT_CONDITION(Scenario::ScenarioDocumentModel)
 
 SCORE_DECLARE_FOCUSED_PROCESS_CONDITION(Scenario::ProcessModel)
 SCORE_DECLARE_FOCUSED_PROCESS_CONDITION(Scenario::ScenarioInterface)
+SCORE_DECLARE_FOCUSED_PROCESS_CONDITION(Scenario::SplittableProcess)
 
 SCORE_DECLARE_SELECTED_OBJECT_CONDITION(Scenario::IntervalModel)
 SCORE_DECLARE_SELECTED_OBJECT_CONDITION(Scenario::EventModel)
@@ -92,6 +106,7 @@ SCORE_DECLARE_ACTION_2S(
     CreateTool, "Tool &Create", Scenario, QKeySequence{QObject::tr("A")},
     QKeySequence{QObject::tr("Shift+A")})
 SCORE_DECLARE_ACTION(PlayTool, "Tool &Play", Scenario, Qt::Key_P)
+SCORE_DECLARE_ACTION(SplitTool, "Tool Sp&lit", Scenario, QKeySequence{})
 
 // For those two the "shortcuts" are just shift and alt, but this is not supported
 // by QKeySequence. See ToolMenuActions.cpp

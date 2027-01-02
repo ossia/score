@@ -98,6 +98,14 @@ void TriggerInspectorWidget::on_triggerChanged()
   }
 }
 
+void TriggerInspectorWidget::setButton(QToolButton& button)
+{
+  m_button = &button;
+  button.setCheckable(true);
+  connect(&button, &QToolButton::clicked, m_enabled, &QCheckBox::click);
+  on_triggerActiveChanged();
+}
+
 void TriggerInspectorWidget::createTrigger()
 {
   auto cmd = m_triggerCommandFactory.make(
@@ -121,6 +129,8 @@ void TriggerInspectorWidget::on_triggerActiveChanged()
     const QSignalBlocker block{m_enabled};
     m_enabled->setChecked(v);
   }
+  if(m_button)
+    m_button->setChecked(v);
   m_exprEditor->setVisible(v);
   m_buttons->setVisible(v);
   showState();

@@ -57,6 +57,8 @@
 #include <utility>
 
 #include <wobjectimpl.h>
+
+#include <ossia/detail/algorithms.hpp>
 W_OBJECT_IMPL(Dataflow::HostView)
 
 namespace Dataflow
@@ -361,7 +363,9 @@ void HostPresenter::updateEmptyPlace()
 {
   if(!m_emptyPlace)
     return;
-  m_emptyPlace->setVisible(nodeItems().empty());
+  m_emptyPlace->setVisible(ossia::all_of(nodeItems(), [](const auto* node) {
+    return node->model().madeByParent();
+  }));
   m_emptyPlace->setRect(canvasRect());
 }
 

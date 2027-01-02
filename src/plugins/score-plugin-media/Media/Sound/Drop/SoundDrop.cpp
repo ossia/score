@@ -119,6 +119,7 @@ void DropHandler::dropCustom(
     p.creation.key = Metadata<ConcreteKey_k, Sound::ProcessModel>::get();
     p.creation.prettyName = QFileInfo{file.first}.baseName();
     p.duration = file.second;
+    p.knowsLoop = true;
 
     // A file asked to play unstretched lasts as long as it was recorded,
     // whatever tempo it says it is at.

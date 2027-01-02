@@ -21,6 +21,9 @@ public:
   CurveTool(const Curve::ToolPalette&);
 
 protected:
+  //! What this curve takes there: the item on top, or as Presenter::pick says
+  QGraphicsItem* itemUnderMouse(QPointF scenePoint) const;
+
   template <typename PointFun, typename SegmentFun, typename NothingFun>
   void mapTopItem(
       QPointF scenePoint, const QGraphicsItem* pressedItem, PointFun pt_fun,
@@ -36,14 +39,14 @@ protected:
     {
       case PointView::Type: {
         auto pt = safe_cast<const PointView*>(pressedItem);
-        if(pt->contains(pt->mapFromScene(scenePoint)))
+        if(picksNearest() || pt->contains(pt->mapFromScene(scenePoint)))
           pt_fun(pt);
         break;
       }
 
       case SegmentView::Type: {
         auto segt = safe_cast<const SegmentView*>(pressedItem);
-        if(segt->contains(segt->mapFromScene(scenePoint)))
+        if(picksNearest() || segt->contains(segt->mapFromScene(scenePoint)))
         {
           seg_fun(segt);
         }
@@ -65,6 +68,8 @@ protected:
     score::SelectionDispatcher{selectionStack()}.select(
         filterSelections(&model, selected, multi));
   }
+
+  bool picksNearest() const noexcept;
 
   const Curve::ToolPalette& m_parentSM;
   const score::DocumentContext& context() const noexcept;

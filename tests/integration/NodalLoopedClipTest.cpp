@@ -8,6 +8,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/DroppedFiles.hpp>
 
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Drop/ClipMetadata.hpp>
@@ -94,6 +95,7 @@ TEST_CASE(
     "[integration][nodal][midi][looper][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     score::Document* doc = score::test::new_document(ctx);
     REQUIRE(doc != nullptr);
     auto presenter
@@ -153,6 +155,7 @@ TEST_CASE(
     "[integration][nodal][midi][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::test::files_become_processes(ctx);
     score::Document* doc = score::test::new_document(ctx);
     REQUIRE(doc != nullptr);
     auto presenter

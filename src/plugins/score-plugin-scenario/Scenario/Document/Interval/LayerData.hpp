@@ -145,6 +145,9 @@ public:
   //! the process shown alone in the main view.
   void setProcessFullView(bool b) noexcept { m_processFullView = b; }
 
+  //! See LayerPresenter::setContentFirst
+  void setContentFirst(bool b) noexcept { m_contentFirst = b; }
+
   const std::vector<Layer>& layers() const noexcept { return m_layers; }
 
   static void disconnect(const Process::ProcessModel& proc, QObject& intervalPresenter);
@@ -158,6 +161,7 @@ private:
   qreal m_defaultWidth{};
   qreal m_visibleWidth{-1.};
   bool m_processFullView{};
+  bool m_contentFirst{};
 };
 
 }

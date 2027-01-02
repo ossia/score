@@ -7,6 +7,7 @@
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/PresetTree.hpp>
@@ -135,13 +136,13 @@ QGraphicsItem* makeScriptButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
   auto& facts = context.app.interfaces<Process::LayerFactoryList>();
   auto fact = facts.findDefaultFactory(effect);
   if(effect.flags() & Process::ProcessFlags::ScriptEditingSupported)
   {
-    auto ui_btn = new score::QGraphicsPixmapToggle{
-        pixmaps.show_script_on, pixmaps.show_script_off, root};
+    auto ui_btn = new score::QGraphicsPixmapToggle{{}, {}, root};
+    setHeaderIcon(*ui_btn, &Pixmaps::show_script, &Pixmaps::show_script);
+    ui_btn->setOpens(true);
     ui_btn->setToolTip(
         QObject::tr("Show/hide UI\nShow the process's script editor for JS, shaders, etc."));
     QObject::connect(
@@ -824,13 +825,13 @@ QGraphicsItem* makeExternalUIButton(
     ProcessModel& effect, const score::DocumentContext& context, QObject* self,
     QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
   auto& facts = context.app.interfaces<Process::LayerFactoryList>();
   auto fact = facts.findDefaultFactory(effect);
   if(fact && fact->hasExternalUI(effect, context))
   {
-    auto ui_btn = new score::QGraphicsPixmapToggle{
-        pixmaps.show_ui_on, pixmaps.show_ui_off, root};
+    auto ui_btn = new score::QGraphicsPixmapToggle{{}, {}, root};
+    setHeaderIcon(*ui_btn, &Pixmaps::show_ui, &Pixmaps::show_ui);
+    ui_btn->setOpens(true);
     ui_btn->setToolTip(
         QObject::tr(
             "Show/hide UI\nShow the process's interface for instance for VSTs "
@@ -858,25 +859,6 @@ QGraphicsItem* makeExternalUIButton(
   return nullptr;
 }
 
-QGraphicsItem* makeFullViewButton(
-    const ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
-    QGraphicsItem* root)
-{
-  auto fact = ctx.app.interfaces<Process::LayerFactoryList>().findDefaultFactory(proc);
-  if(!fact || !fact->hasFullView(proc))
-    return nullptr;
-  auto& pixmaps = Process::Pixmaps::instance();
-  auto btn = new score::QGraphicsPixmapButton{
-      pixmaps.full_view_on, pixmaps.full_view_off, root};
-  // The right button is for the menu of what it sits on.
-  btn->setAcceptedMouseButtons(Qt::LeftButton);
-  btn->setToolTip(QObject::tr("Full view\nShow the process alone in the main view."));
-  QObject::connect(
-      btn, &score::QGraphicsPixmapButton::clicked, self,
-      [&proc] { Process::showFullView(proc); });
-  return btn;
-}
-
 bool hasFullView(const ProcessModel& proc, const score::DocumentContext& ctx) noexcept
 {
   const auto fact
@@ -897,10 +879,8 @@ score::QGraphicsPixmapButton* makeFullViewButton(QGraphicsItem* root)
 QGraphicsItem* makeLeaveFullViewButton(
     const ProcessModel& proc, QObject* self, QGraphicsItem* root)
 {
-  auto& pixmaps = Process::Pixmaps::instance();
-  auto btn = new score::QGraphicsPixmapButton{
-      pixmaps.leave_full_view_on, pixmaps.leave_full_view_off, root};
-  btn->setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
+  auto btn = new score::QGraphicsPixmapButton{{}, {}, root};
+  setHeaderIcon(*btn, &Pixmaps::leave_full_view, &Pixmaps::leave_full_view);
   btn->setAcceptedMouseButtons(Qt::LeftButton);
   btn->setToolTip(
       QObject::tr("Back\nShow the interval or the process that holds this one."));
@@ -999,6 +979,51 @@ score::QGraphicsDraggablePixmap* makePresetButton(
   return ui_btn;
 }
 
+//! What is cabled to the outputs of what the process is in propagates in the copy,
+//! which is not in there.
+static void writeCopy(JSONReader& r, const Process::ProcessModel& proc)
+{
+  const auto leaves = [&](const Process::Outlet* o) { return isCabledToOutputs(*o); };
+  if(ossia::none_of(proc.outlets(), leaves))
+  {
+    r.readFrom(proc);
+    return;
+  }
+
+  JSONReader whole;
+  whole.readFrom(proc);
+  auto json = readJson(whole.toByteArray());
+  auto& alloc = json.GetAllocator();
+  const auto mark = [&](rapidjson::Value& port) {
+    if(!port.IsObject())
+      return;
+    const auto key = port.FindMember("uuid");
+    const auto id = port.FindMember("id");
+    if(id == port.MemberEnd() || !id->value.IsInt())
+      return;
+    for(const Process::Outlet* o : proc.outlets())
+    {
+      if(!leaves(o) || o->id().val() != id->value.GetInt())
+        continue;
+      // Only an audio outlet can be saved without its kind
+      if(key != port.MemberEnd()
+             ? JsonValue{key->value}.to<UuidKey<Process::Port>>() != o->concreteKey()
+             : !port.HasMember("Propagate"))
+        continue;
+      port.RemoveMember("Propagate");
+      port.AddMember("Propagate", true, alloc);
+    }
+  };
+  for(auto& member : json.GetObject())
+  {
+    mark(member.value);
+    if(member.value.IsArray())
+      for(auto& element : member.value.GetArray())
+        mark(element);
+  }
+  json.Accept(r.stream);
+}
+
 void copyProcess(JSONReader& r, const Process::ProcessModel& proc)
 {
   const auto& ctx = score::IDocument::documentContext(proc);
@@ -1010,7 +1035,8 @@ void copyProcess(JSONReader& r, const Process::ProcessModel& proc)
   r.obj["Document"] = ctx.document.id();
   // Document identifiers repeat across open documents
   r.obj["OriginDocument"] = score::IDocument::copyOrigin(ctx.document);
-  r.obj["Process"] = proc;
+  r.stream.Key("Process");
+  writeCopy(r, proc);
   r.obj["Cables"] = Process::cablesToCopy(vp, vpath, ctx);
 }
 
@@ -1018,7 +1044,11 @@ void copyProcesses(
     JSONReader& r, const std::vector<const Process::ProcessModel*>& processes,
     const score::DocumentContext& ctx)
 {
-  r.obj["Processes"] = processes;
+  r.stream.Key("Processes");
+  r.stream.StartArray();
+  for(const auto proc : processes)
+    writeCopy(r, *proc);
+  r.stream.EndArray();
   r.obj["Cables"] = Process::cablesToCopy(processes, ctx);
   r.stream.Key("ProcessPaths");
   r.stream.StartArray();

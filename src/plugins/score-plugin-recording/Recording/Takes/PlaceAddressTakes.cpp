@@ -1,10 +1,6 @@
 #include "PlaceAddressTakes.hpp"
 
-#include <State/Message.hpp>
-
 #include <Scenario/Commands/CommandAPI.hpp>
-#include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
-#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -18,12 +14,18 @@
 
 #include <score/application/ApplicationContext.hpp>
 #include <score/command/Dispatchers/RuntimeDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/tools/FilePath.hpp>
 
 #include <QMimeData>
 #include <QUrl>
 
 #include <Automation/AutomationModel.hpp>
 #include <Automation/Commands/InitAutomation.hpp>
+#include <Media/Commands/ChangeAudioFile.hpp>
+#include <Media/Sound/SoundModel.hpp>
+#include <Messages/MessagesCommands.hpp>
+#include <Messages/MessagesEdit.hpp>
 #include <Recording/Takes/RecordedValues.hpp>
 
 #include <ossia/detail/hash_map.hpp>
@@ -35,85 +37,6 @@
 
 namespace Recording
 {
-MessagesByDate mergeMessages(MessagesByDate by_date, CurveOptions curves)
-{
-  // As exact as can be, or not simplified: every message where it came
-  if(!curves.simplify || curves.simplificationRatio >= maxSimplificationRatio)
-    return by_date;
-  // At most `ratio` states a second: what comes in a window goes in the
-  // state at its start, the latest value of each address
-  const int64_t window = std::max<int64_t>(
-      1, int64_t(double(ossia::flicks_per_second<int64_t>)
-                 / std::max(1., curves.simplificationRatio)));
-  auto dates = std::move(by_date).extract_sequence();
-  MessagesByDate::sequence_type merged;
-  merged.reserve(dates.size());
-  //! Where each address is in the list of the current window
-  ossia::hash_map<State::AddressAccessor, std::size_t> index;
-  for(auto& [date, messages] : dates)
-  {
-    if(merged.empty() || date - merged.back().first >= window)
-    {
-      merged.emplace_back(date, State::MessageList{});
-      index.clear();
-    }
-    auto& list = merged.back().second;
-    for(auto& m : messages)
-    {
-      if(auto [it, added] = index.try_emplace(m.address, list.size()); added)
-        list.push_back(std::move(m));
-      else
-        list[it->second].value = std::move(m.value);
-    }
-  }
-  MessagesByDate r;
-  r.adopt_sequence(boost::container::ordered_unique_range, std::move(merged));
-  return r;
-}
-
-MessagesByDate messagesByDate(std::span<const AddressTake* const> takes, int64_t start)
-{
-  // Each value with its date, in the order of the takes and their values,
-  // which the stable sort keeps at a date
-  struct Value
-  {
-    int64_t date;
-    const AddressTake* take;
-    const ossia::value* value;
-  };
-  std::size_t count = 0;
-  for(const auto* t : takes)
-    count += t->events.size();
-  std::vector<Value> values;
-  values.reserve(count);
-  for(const auto* t : takes)
-    for(const auto& e : t->events)
-      values.push_back({std::max<int64_t>(0, e.date - start), t, &e.value});
-  std::stable_sort(values.begin(), values.end(), [](const Value& a, const Value& b) {
-    return a.date < b.date;
-  });
-
-  std::size_t dates = 0;
-  for(std::size_t i = 0; i < values.size(); i++)
-    dates += i == 0 || values[i].date != values[i - 1].date;
-  MessagesByDate::sequence_type seq;
-  seq.reserve(dates);
-  for(std::size_t i = 0; i < values.size();)
-  {
-    std::size_t end = i + 1;
-    while(end < values.size() && values[end].date == values[i].date)
-      end++;
-    auto& list = seq.emplace_back(values[i].date, State::MessageList{}).second;
-    list.reserve(end - i);
-    for(; i < end; i++)
-      list.push_back(
-          State::Message{State::AddressAccessor{values[i].take->address}, *values[i].value});
-  }
-  MessagesByDate r;
-  r.adopt_sequence(boost::container::ordered_unique_range, std::move(seq));
-  return r;
-}
-
 QPointF takeNodePosition(const Scenario::IntervalModel& box, std::optional<QPointF> asked)
 {
   if(asked)
@@ -133,6 +56,26 @@ QPointF freeNodePosition(
       ignore);
   return {top.x(), top.y() + above};
 }
+
+void setupTake(
+    Scenario::Command::Macro& macro, Process::ProcessModel& take,
+    const Process::ProcessDropHandler::ProcessDrop& drop, const QString& file)
+{
+  // ChangeAudioFile, which a drop submits, fits the box of a sound that is alone
+  // in it to the file and moves what comes after
+  if(auto* sound = qobject_cast<Media::Sound::ProcessModel*>(&take);
+     sound && file.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive))
+  {
+    macro.submit(new Media::SetSoundFile{
+        *sound, score::relativizeFilePath(
+                    file, score::IDocument::documentContext(*sound))});
+    return;
+  }
+  score::Dispatcher_T disp{macro};
+  if(drop.setup)
+    drop.setup(take, disp);
+}
+
 namespace
 {
 //! Where the next process goes in the node view: from where the menu opened,
@@ -188,37 +131,46 @@ void placeAutomations(
 void placeMessages(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
     const std::vector<const AddressTake*>& takes, int64_t start, int64_t offset,
-    CurveOptions curves, Placer& place)
+    Placer& place)
 {
-  auto by_date = messagesByDate(takes, start);
-  if(by_date.empty())
+  Messages::Change content;
+  std::size_t count = 0;
+  for(const auto* t : takes)
+    count += t->events.size();
+  if(count == 0)
     return;
-  by_date = mergeMessages(std::move(by_date), curves);
+
+  std::vector<Messages::TimedMessage> messages;
+  messages.reserve(count);
+  ossia::hash_map<State::Address, int32_t> lanes;
+  for(const auto* t : takes)
+  {
+    const auto [it, added]
+        = lanes.try_emplace(t->address, int32_t(content.lanesAdded.size()));
+    const int32_t id = it->second;
+    if(added)
+      content.lanesAdded.emplace_back(
+          id, Messages::Lane{
+                  .address = State::AddressAccessor{t->address},
+                  .id = id,
+                  .kind = Messages::defaultKind(t->events.front().value)});
+    for(const auto& e : t->events)
+      messages.push_back({TimeVal{std::max<int64_t>(0, e.date - start)}, e.value, id});
+  }
+  std::ranges::stable_sort(messages, {}, &Messages::TimedMessage::date);
+  content.added.reserve(count);
+  for(auto& m : messages)
+    content.added.emplace_back(int64_t(content.added.size()), std::move(m));
 
   auto* proc = place(
       macro, box,
-      Process::ProcessData{Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, {}});
+      Process::ProcessData{Metadata<ConcreteKey_k, Messages::ProcessModel>::get(), {}, {}});
   if(!proc)
     return;
-  auto& sub = *safe_cast<Scenario::ProcessModel*>(proc);
   if(offset != 0)
-    macro.submit(new Process::SetStartOffset{sub, TimeVal{offset}});
-  const auto& first_states = sub.startEvent().states();
-  if(first_states.empty())
-    return;
-
-  Id<Scenario::StateModel> state = first_states.front();
-  for(auto& [date, messages] : by_date)
-  {
-    if(date > 0)
-    {
-      auto cmd = new Scenario::Command::CreateInterval_State_Event_TimeSync{
-          sub, state, TimeVal{date}, 0.5, false};
-      macro.submit(cmd);
-      state = cmd->createdState();
-    }
-    macro.submit(new Scenario::Command::AddMessagesToState{sub.state(state), messages});
-  }
+    macro.submit(new Process::SetStartOffset{*proc, TimeVal{offset}});
+  macro.submit(new Messages::EditMessages{
+      *safe_cast<Messages::ProcessModel*>(proc), std::move(content)});
 }
 }
 
@@ -279,13 +231,12 @@ void placeInto(
     else
       as_messages.push_back(&t);
   }
-  placeMessages(macro, box, as_messages, origin, offset, curves, place);
+  placeMessages(macro, box, as_messages, origin, offset, place);
 
   // The files as their drop makes them, each from where it was recorded
   if(!files.empty())
   {
     const auto& handlers = score::AppContext().interfaces<Process::ProcessDropHandlerList>();
-    score::Dispatcher_T disp{macro};
     for(const auto& f : files)
     {
       QMimeData mime;
@@ -295,8 +246,7 @@ void placeInto(
         auto* p = place(macro, box, d.creation);
         if(!p)
           continue;
-        if(d.setup)
-          d.setup(*p, disp);
+        setupTake(macro, *p, d, f.file);
         macro.submit(new Process::SetLoop{*p, false});
         macro.submit(
             new Process::SetStartOffset{*p, TimeVal{offset + origin - f.startDate}});
@@ -317,6 +267,72 @@ double heightAfter(const Scenario::ProcessModel& scenario, const Scenario::State
   return std::min(0.95, y + 0.1);
 }
 
+namespace
+{
+//! Whether playing the scenario gets to the event by itself or by a trigger
+bool isReached(
+    const Scenario::ProcessModel& scenario, const Scenario::EventModel& event,
+    ossia::hash_map<Id<Scenario::TimeSyncModel>, bool>& known)
+{
+  const auto& sync = scenario.timeSyncs.at(event.timeSync());
+  const auto [it, added] = known.try_emplace(sync.id(), false);
+  if(!added)
+    return it->second;
+  bool reached = sync.id() == scenario.startTimeSync().id() || sync.active();
+  for(const auto& ev : sync.events())
+  {
+    if(reached)
+      break;
+    for(const auto& st : scenario.events.at(ev).states())
+      if(const auto& previous = scenario.states.at(st).previousInterval())
+      {
+        const auto& from = scenario.intervals.at(*previous).startState();
+        reached = isReached(scenario, Scenario::parentEvent(scenario.states.at(from), scenario), known);
+        if(reached)
+          break;
+      }
+  }
+  known[sync.id()] = reached;
+  return reached;
+}
+}
+
+Scenario::IntervalModel& createLinkedBox(
+    Scenario::Command::Macro& macro, const Scenario::ProcessModel& scenario,
+    TimeVal start, TimeVal end, double y)
+{
+  // The state before it that is the nearest in time, then in height
+  const Scenario::StateModel* from{};
+  TimeVal fromDate{};
+  ossia::hash_map<Id<Scenario::TimeSyncModel>, bool> known;
+  for(const auto& st : scenario.states)
+  {
+    const auto& ev = Scenario::parentEvent(st, scenario);
+    const auto date = ev.date();
+    if(date > start || (from && date < fromDate))
+      continue;
+    if(from && date == fromDate
+       && std::abs(st.heightPercentage() - y) >= std::abs(from->heightPercentage() - y))
+      continue;
+    if(!isReached(scenario, ev, known))
+      continue;
+    from = &st;
+    fromDate = date;
+  }
+  if(!from)
+    return macro.createBox(scenario, start, end, y);
+
+  // Of its event, not itself: an interval from it would bring what is before
+  // it to the height of the box
+  from = &macro.createState(scenario, from->eventId(), y);
+  if(fromDate < start)
+  {
+    const auto& lead = macro.createIntervalAfter(scenario, from->id(), {start, y});
+    from = &scenario.states.at(lead.endState());
+  }
+  return macro.createIntervalAfter(scenario, from->id(), {end, y});
+}
+
 Scenario::IntervalModel* placeAddressTakes(
     Scenario::Command::Macro& macro, const Scenario::ProcessModel& scenario, double y,
     const std::vector<AddressTake>& takes, AddressPlacement placement,
@@ -325,7 +341,7 @@ Scenario::IntervalModel* placeAddressTakes(
   const auto [start, end] = spanOf(takes, files);
   if(end <= start)
     return nullptr;
-  auto& box = macro.createBox(scenario, TimeVal{start}, TimeVal{end}, y);
+  auto& box = createLinkedBox(macro, scenario, TimeVal{start}, TimeVal{end}, y);
   placeInto(macro, box, takes, placement, curves, files, start, end - start, 0, {});
   return &box;
 }

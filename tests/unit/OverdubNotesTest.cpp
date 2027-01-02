@@ -292,37 +292,3 @@ TEST_CASE("Values recorded into a looping automation across its loop end", "[rec
     CHECK(valueAt(*d, 0.35) == Approx(7.f));
   });
 }
-
-TEST_CASE("Messages recorded densely are merged as curves are simplified", "[recording][messages][merge]")
-{
-  // A second of two addresses at 1 kHz
-  MessagesByDate by_date;
-  const State::Address a{"dev", {"a"}}, b{"dev", {"b"}};
-  for(int i = 0; i < 1000; i++)
-  {
-    const int64_t date = int64_t(i) * sec / 1000;
-    by_date[date].push_back(State::Message{State::AddressAccessor{a}, ossia::value{i}});
-    by_date[date].push_back(State::Message{State::AddressAccessor{b}, ossia::value{-i}});
-  }
-  CurveOptions opt;
-  opt.simplify = true;
-
-  // Ten a second: ten states, each with both addresses at their latest value
-  opt.simplificationRatio = 10.;
-  const auto ten = mergeMessages(by_date, opt);
-  REQUIRE(ten.size() == 10);
-  for(const auto& [date, messages] : ten)
-  {
-    REQUIRE(messages.size() == 2);
-    const int k = int(date * 1000 / sec);
-    CHECK(messages[0].value == ossia::value{k + 99});
-    CHECK(messages[1].value == ossia::value{-(k + 99)});
-  }
-
-  // As close as can be, or not simplified: every one of them
-  opt.simplificationRatio = maxSimplificationRatio;
-  CHECK(mergeMessages(by_date, opt).size() == 1000);
-  opt.simplificationRatio = 10.;
-  opt.simplify = false;
-  CHECK(mergeMessages(by_date, opt).size() == 1000);
-}

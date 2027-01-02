@@ -1,6 +1,11 @@
 // What the inspector shows for a process is made in the inspector: no window of
 // its own shows on the desktop, be it for one frame.
 
+#include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
+#include <EffectSequencer/LaneSeam.hpp>
+#include <EffectSequencer/Model.hpp>
+#include <NoteRack/Commands/NoteRackCommands.hpp>
+#include <NoteRack/Process.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
@@ -87,6 +92,19 @@ TEST_CASE(
         continue;
       tried++;
       select(*proc);
+
+      // With what their inspector is about
+      if(auto s = qobject_cast<EffectSequencer::Model*>(proc))
+      {
+        REQUIRE(EffectSequencer::addLane(
+            *s, -1, EffectSequencer::laneGraphKey(), {}, doc->context()));
+        select(*proc);
+      }
+      else if(auto rack = qobject_cast<NoteRack::Model*>(proc))
+      {
+        REQUIRE(NoteRack::addPad(*rack, -1, 36, doc->context()));
+        select(*proc);
+      }
     }
     CHECK(tried > 10);
   });

@@ -6,6 +6,10 @@
 
 #include <Dataflow/UserPorts.hpp>
 #include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/IntervalPorts.hpp>
+
+#include <score/tools/Bind.hpp>
 
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/detail/algorithms.hpp>
@@ -25,13 +29,53 @@ ForwardedPorts::ForwardedPorts(
     const std::shared_ptr<ossia::graph_node>& node, const Context& ctx, QObject* parent)
     : QObject{parent}
     , m_ctx{ctx}
-    , m_process{process}
+    , m_owner{process}
     , m_outlets{std::move(outlets)}
     , m_node{node}
 {
   update();
   connect(
       &process, &Process::ProcessModel::outletsChanged, this, &ForwardedPorts::update);
+}
+
+ForwardedPorts::ForwardedPorts(
+    const Scenario::IntervalModel& interval,
+    const std::shared_ptr<ossia::graph_node>& node, const Context& ctx, QObject* parent)
+    : QObject{parent}
+    , m_ctx{ctx}
+    , m_owner{interval}
+    , m_node{node}
+{
+  // One that was used stays: what it has plays on
+  const auto used = [](const auto& ports, const auto& before) {
+    std::remove_cvref_t<decltype(before)> res;
+    for(const auto& port : ports)
+      if(port && (Scenario::isUsed(*port) || ossia::contains(before, port.get())))
+        res.push_back(port.get());
+    return res;
+  };
+  m_outlets = [&interval, this, used] {
+    const auto res = used(interval.otherOutlets, m_forwarded);
+    return Process::Outlets(res.begin(), res.end());
+  };
+  m_inlets = [&interval, this, used] {
+    const auto res = used(interval.otherInlets, m_received);
+    return Process::Inlets(res.begin(), res.end());
+  };
+  update();
+  const auto watch = [this](const auto& ports) {
+    for(const auto& port : ports)
+      if(port)
+      {
+        con(*port, &Process::Port::cablesChanged, this, &ForwardedPorts::update);
+        con(*port, &Process::Port::addressChanged, this, &ForwardedPorts::update);
+      }
+  };
+  watch(interval.otherInlets);
+  watch(interval.otherOutlets);
+  for(const auto& port : interval.otherOutlets)
+    if(port)
+      con(*port, &Process::Outlet::propagateChanged, this, &ForwardedPorts::update);
 }
 
 ForwardedPorts::~ForwardedPorts() = default;
@@ -42,7 +86,7 @@ void ForwardedPorts::setForwards(Process::PortType type, bool forwards, bool alo
   m_ctx.executionQueue.enqueue(
       [wg = std::weak_ptr{m_ctx.execGraph}, n = std::weak_ptr{m_node},
        which = portKind(type), forwards, alone,
-       stock = ForwardStock::make(m_process, m_ctx)]() mutable {
+       stock = ForwardStock::make(m_owner, m_ctx)]() mutable {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     auto g = wg.lock();
     auto fw = std::dynamic_pointer_cast<ossia::nodes::forward_node>(n.lock());
@@ -88,13 +132,37 @@ ossia::outlet* ForwardedPorts::outletOf(Process::PortType type)
   return ports ? ossia::nodes::forward_node::outlet_of(*ports, portKind(type)) : nullptr;
 }
 
+//! Those it got before it was registered
+void ForwardedPorts::connectCables(const Process::Port& port)
+{
+  auto& setup = m_ctx.setup;
+  if(!m_ctx.created)
+    return;
+  for(const auto& path : port.cables())
+    if(const auto cable = path.try_find(m_ctx.doc);
+       cable && !setup.m_cables.contains(cable->id()))
+      setup.connectCable(*cable);
+}
+
 void ForwardedPorts::update()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto& setup = m_ctx.setup;
+  if(m_inlets)
+    for(auto port : m_inlets())
+      if(!ossia::contains(m_received, port))
+        if(const auto exec = execPorts())
+          if(const auto in
+             = ossia::nodes::forward_node::inlet_of(*exec, portKind(port->type())))
+          {
+            m_received.push_back(port);
+            setup.register_inlet(*port, in, m_node);
+            connectCables(*port);
+          }
+
   const auto ports = m_outlets();
   if(ports.empty() && m_forwarded.empty())
     return;
-  auto& setup = m_ctx.setup;
 
   for(auto it = m_forwarded.begin(); it != m_forwarded.end();)
   {
@@ -131,6 +199,8 @@ void ForwardedPorts::update()
       continue;
     m_forwarded.push_back(port);
     setup.register_outlet(*port, out, m_node);
+    if(m_inlets)
+      connectCables(*port);
     const auto forward = [this, port] {
       setForwards(
           port->type(), Process::isSentToParent(*port), Process::isInMixedGraph(*port));

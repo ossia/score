@@ -56,6 +56,8 @@ enum class CursorArtwork : uint8_t
   Spin,
   PlayFromHere,
   CreationMode,
+  FadeIn,
+  FadeOut,
 
   Count
 };
