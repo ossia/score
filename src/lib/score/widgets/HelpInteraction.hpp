@@ -1,6 +1,9 @@
 #pragma once
 #include <QAction>
+#include <QCoreApplication>
 #include <QKeySequence>
+#include <QMenu>
+#include <QStatusTipEvent>
 #include <QWidget>
 
 namespace score
@@ -36,5 +39,17 @@ inline void setHelp(QAction* widg, const QString& txt)
   widg->setToolTip(txt);
   widg->setStatusTip(txt);
   widg->setWhatsThis(txt);
+}
+
+//! In its parent, as Qt does for the menus of the menu bar alone.
+inline void showHelpOfEntries(QMenu& menu)
+{
+  QObject::connect(&menu, &QMenu::hovered, &menu, [&menu](const QAction* act) {
+    if(auto w = menu.parentWidget())
+    {
+      QStatusTipEvent ev{act->statusTip()};
+      QCoreApplication::sendEvent(w, &ev);
+    }
+  });
 }
 }

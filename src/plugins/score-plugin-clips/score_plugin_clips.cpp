@@ -7,8 +7,12 @@
 #include <Clips/Commands/Forwarding.hpp>
 #include <Clips/Commands/TrackPresetFactory.hpp>
 #include <Clips/Commands/Triggers.hpp>
+#include <Clips/Execution/LauncherComponent.hpp>
 #include <Clips/Execution/TrackComponent.hpp>
 #include <Clips/Inspector/ClipInspector.hpp>
+#include <Clips/Inspector/LauncherInspector.hpp>
+#include <Clips/Launcher/LauncherLayer.hpp>
+#include <Clips/Launcher/TimelineDrop.hpp>
 #include <Clips/Recording/TrackTakes.hpp>
 #include <Clips/Settings/ClipsSettings.hpp>
 #include <Clips/Track/TrackColor.hpp>
@@ -27,18 +31,27 @@ std::vector<score::InterfaceBase*> score_plugin_clips::factories(
 {
   return instantiate_factories<
       score::ApplicationContext,
-      FW<Process::ProcessModelFactory, Clips::Track::ProcessFactory>,
-      FW<Process::LayerFactory, Clips::Track::LayerFactory>,
-      FW<Inspector::InspectorWidgetFactory, Clips::ClipInspectorFactory>,
-      FW<Scenario::IntervalInspectorExtension, Clips::ClipInspectorExtension>,
-      FW<Process::LoadPresetCommandFactory, Clips::TrackPresetFactory>,
+      FW<Process::ProcessModelFactory, Clips::Track::ProcessFactory,
+         Clips::Launcher::ProcessFactory>,
+      FW<Process::LayerFactory, Clips::Track::LayerFactory,
+         Clips::Launcher::LayerFactory>,
+      FW<Inspector::InspectorWidgetFactory, Clips::ClipInspectorFactory,
+         Clips::Launcher::ClipInspectorFactory, Clips::Launcher::InspectorFactory>,
+      FW<Scenario::IntervalInspectorExtension, Clips::ClipInspectorExtension,
+         Clips::Launcher::ClipInspectorExtension>,
+      FW<Process::LoadPresetCommandFactory, Clips::TrackPresetFactory,
+         Clips::LauncherPresetFactory>,
+      FW<Scenario::IntervalDropHandler, Clips::DropClipsInInterval>,
+      FW<Scenario::IntervalFileDrop, Clips::DropFilesInTracks>,
+      FW<Scenario::DropHandler, Clips::DropClipsInScenario>,
       FW<score::SettingsDelegateFactory, Clips::Settings::Factory>,
       FW<Scenario::TakeHost, Clips::TrackTakes>,
       FW<Scenario::ProcessAddedHandler, Clips::ForwardAdded, Clips::ColorAdded>,
       FW<Scenario::IntervalResizer, Clips::ClipResizer>,
       FW<Scenario::IntervalRowFactory, Clips::ClipRowFactory>,
       FW<Scenario::Command::TriggerCommandFactory, Clips::TriggerCommands>,
-      FW<Execution::ProcessComponentFactory, Clips::Track::ComponentFactory>>(ctx, key);
+      FW<Execution::ProcessComponentFactory, Clips::Track::ComponentFactory,
+         Clips::Launcher::ComponentFactory>>(ctx, key);
 }
 
 std::pair<const CommandGroupKey, CommandGeneratorMap> score_plugin_clips::make_commands()

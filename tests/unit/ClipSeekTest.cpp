@@ -4,12 +4,16 @@
 #include "ClipsFixture.hpp"
 
 #include <Process/ProcessHost.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Tempo/TempoProcess.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Clips/Execution/ClipComponent.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <EffectSequencer/LaneSeam.hpp>
 #include <EffectSequencer/Model.hpp>
@@ -26,6 +30,9 @@
 #include <ossia/dataflow/graph/graph_interface.hpp>
 
 #include <score/model/ComponentUtils.hpp>
+
+#include <QEventLoop>
+#include <QTimer>
 
 namespace
 {
@@ -316,6 +323,50 @@ TEST_CASE("Where a loop around a track sends it is ready from the start", "[clip
         heard |= position(v) == 0;
       CHECK(heard);
     }
+  });
+}
+
+TEST_CASE("A track in a clip that takes the place of another starts where that one is", "[clips][seek][launcher]")
+{
+  inApp([](Fixture& f) {
+    auto& l = static_cast<Launcher::Model&>(*score::test::add_process(
+        *f.doc, "6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", {}));
+    std::vector<Id<Process::Scene>> scenes;
+    Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+    Launcher::Grid grid{m, l};
+    for(int row : {0, 1})
+    {
+      const auto [lane, scene] = grid.cell({0, row});
+      scenes.push_back(scene);
+      grid.edit.create(l, lane, scene, samples(80 * rate), [&](LauncherClip& c) {
+        auto p = c.placement();
+        p.settings.end = EndMode::Loop;
+        p.launch.quantization = 0.;
+        p.launch.legato = row == 1;
+        c.setPlacement(p);
+      });
+    }
+    m.submit(new Command::AddClips{grid.edit.finish()});
+    m.commit();
+    CommandDispatcher<>{f.ctx.commandStack}.submit(new Scenario::Command::SetSceneSettings{
+        score::test::base_interval(*f.doc), 0., std::chrono::milliseconds{0}});
+    for(auto& c : l.clips)
+      if(c.scene() == scenes[1])
+        trackIn(f, c.content());
+
+    score::test::OfflinePlayback p{*f.doc};
+    Launcher::launchScene(l, scenes[0]);
+    // 20 s and a little
+    constexpr int buffers = 1880;
+    p.play(buffers);
+    // The interface follows the lane with a timer
+    QEventLoop wait;
+    QTimer::singleShot(200, &wait, &QEventLoop::quit);
+    wait.exec();
+    Launcher::launchScene(l, scenes[1]);
+    // It fades in over the first
+    const auto out = p.play(2);
+    CHECK(position(out[p.frames]) == (buffers + 1) * p.frames - 20 * rate);
   });
 }
 

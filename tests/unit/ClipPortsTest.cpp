@@ -1,4 +1,5 @@
-// What a clip gives to what plays in it, and what plays in it gives to its track.
+// What a clip gives to what plays in it, and what plays in it gives to its track
+// or to its lane.
 
 #include "ClipsFixture.hpp"
 
@@ -10,6 +11,9 @@
 
 #include <Clips/ClipPorts.hpp>
 #include <Clips/Commands/Forwarding.hpp>
+#include <Clips/Launcher/Launch.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Dataflow/UserPorts.hpp>
 #include <Nodal/Ports.hpp>
@@ -287,6 +291,78 @@ TEST_CASE("The fade port of a clip", "[clips][fade][undo]")
 
 namespace
 {
+Launcher::Model& addLauncher(Fixture& f)
+{
+  auto proc
+      = score::test::add_process(*f.doc, "6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", {});
+  REQUIRE(proc);
+  return static_cast<Launcher::Model&>(*proc);
+}
+
+//! As a drop on a cell does
+LauncherClip& drop(
+    Fixture& f, Launcher::Model& l, int lane, int row, const QString& ports,
+    const ClipSettings& s)
+{
+  Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+  Launcher::Grid grid{m, l};
+  const auto [on, scene] = grid.cell({lane, row});
+  const auto id = grid.edit.create(l, on, scene, s.length, [&](LauncherClip& c) {
+    auto p = c.placement();
+    p.settings = s;
+    p.launch.quantization = 0.;
+    c.setPlacement(p);
+  });
+  m.submit(new Command::AddClips{grid.edit.finish()});
+  auto& c = l.clips.at(id);
+  REQUIRE(m.createProcessInNewSlot(c.content(), ports_key, ports));
+  forwardOutlets(m, c.content());
+  m.commit();
+  return c;
+}
+}
+
+TEST_CASE("An effect dropped in a lane finds the fades of its clip", "[launcher][fade][execution]")
+{
+  withPorts([](Fixture& f) {
+    auto& l = addLauncher(f);
+    const auto empty = f.json();
+    auto& c = drop(
+        f, l, 0, 0, "control,audio>audio",
+        {.length = samples(60 * rate), .fadeIn = samples(4096),
+         .fadeOut = samples(8192)});
+    REQUIRE(fadePort(c.clip()));
+    CHECK(effectOf(c).inlets()[1]->cables().size() == 1);
+    const auto all = f.json();
+    f.doc->commandStack().undo();
+    CHECK(f.json() == empty);
+    f.doc->commandStack().redo();
+    CHECK(f.json() == all);
+
+    auto& clip = *l.clips.begin();
+    cable(f, *fadePort(clip.clip()), *effectOf(clip).inlets()[0]);
+    score::test::OfflinePlayback p{*f.doc};
+    p.play(4);
+    Launcher::launch(l, {.clip = clip.id(), .kind = Launcher::Request::Start});
+    p.play(12);
+    CHECK(received(p, effectOf(clip)) == std::vector{1.f});
+
+    Launcher::launch(
+        l, {.lane = l.lanes()[0].id, .quantization = 0.,
+            .kind = Launcher::Request::StopLane});
+    std::vector<float> down;
+    for(int i = 0; i < 24; i++)
+      for(float v : received(p, effectOf(clip)))
+        down.push_back(v);
+    REQUIRE(down.size() >= 15);
+    CHECK(down.back() == Catch::Approx(0.f).margin(1e-4));
+    CHECK(std::ranges::is_sorted(down, std::greater{}));
+    CHECK(ossia::any_of(down, [](float v) { return v > 0.3f && v < 0.7f; }));
+  });
+}
+
+namespace
+{
 //! As a drop on a track does
 Id<TrackClip> drop(
     Fixture& f, Track::Model& t, int64_t start, int64_t length, const QString& ports)
@@ -322,6 +398,12 @@ bool gives(const auto& c, const Process::Port& outlet)
          && port->cables()[0] == from.cables()[0];
 }
 
+Process::Outlet& valuesOf(const Launcher::Model& l, int lane)
+{
+  const auto all = l.lanePorts().inClipsOf(l.lanes()[lane].id, false);
+  REQUIRE(!all.empty());
+  return static_cast<Process::Outlet&>(*all[0]);
+}
 constexpr float own = score::test::own_value;
 }
 
@@ -644,6 +726,194 @@ TEST_CASE("A clip has the outputs of its track", "[clips][outputs][execution][li
       CHECK(ossia::none_of(
           c.content().smallView(), [](const Scenario::Slot& s) { return s.nodal; }));
     }
+  });
+}
+
+TEST_CASE("A clip has the outputs of its lane", "[launcher][outputs][undo]")
+{
+  using Process::PortType;
+  withPorts([](Fixture& f) {
+    auto& l = addLauncher(f);
+    auto& stack = f.doc->commandStack();
+    const ClipSettings s{.length = samples(rate), .end = EndMode::Loop};
+    const auto a = drop(f, l, 0, 0, ">audio", s).id();
+    const auto b = drop(f, l, 1, 0, ">midi", s).id();
+    const auto has = [&](const auto& id, PortType type) {
+      return output(l.clips.at(id).clip(), type) != nullptr;
+    };
+    CHECK(has(a, PortType::Audio));
+    CHECK(!has(a, PortType::Midi));
+    CHECK(has(b, PortType::Midi));
+    CHECK(output(l.clips.at(a).clip(), PortType::Audio)->name() == "Audio");
+
+    const auto before = f.json();
+    const bool cabled = GENERATE(false, true);
+    // It was when it was dropped. Without, as the previews saved it.
+    if(!cabled)
+    {
+      Process::setPropagates(*effectOf(l.clips.at(a)).outlets()[0], false, f.ctx);
+      submit(
+          f, new Process::SetPropagate{*effectOf(l.clips.at(a)).outlets()[0], true});
+    }
+    const auto there = f.json();
+
+    // The outlets of the other lane are its outputs, with the one that it needs
+    EditBuilder edit{f.ctx};
+    auto p = l.clips.at(a).placement();
+    p.lane = l.lanes()[1].id;
+    p.scene = l.clips.at(b).scene();
+    edit.remove(l.clips.at(b));
+    edit.place(l.clips.at(a), p);
+    f.submit<Command::MoveClips>(edit);
+    CHECK(has(a, PortType::Audio));
+    CHECK(has(a, PortType::Midi));
+    CHECK(output(l.clips.at(a).clip(), PortType::Audio)->cables().size() == cabled);
+    const auto after = f.json();
+    stack.undo();
+    CHECK(f.json() == there);
+    stack.redo();
+    CHECK(f.json() == after);
+    stack.undo();
+    if(!cabled)
+    {
+      stack.undo();
+      stack.undo();
+    }
+    CHECK(f.json() == before);
+
+    // Those that the menu of the node offers are for the lane
+    const auto offered
+        = l.lanePorts().newOutletsFor(*outputs(l.clips.at(a)));
+    CHECK(offered.size() == 4);
+    CHECK(!l.lanePorts().canAddFor(l.clips.at(a).content(), false, PortType::Audio));
+    REQUIRE(l.lanePorts().canAddFor(l.clips.at(a).content(), false, PortType::Texture));
+    submit(f, l.lanePorts().makeOutletFor(l.clips.at(a).content(), PortType::Texture, {}));
+    CHECK(has(a, PortType::Texture));
+    CHECK(!has(b, PortType::Texture));
+    stack.undo();
+    CHECK(f.json() == before);
+  });
+}
+
+TEST_CASE("The lanes have outlets for values", "[launcher][outputs][undo]")
+{
+  withPorts([](Fixture& f) {
+    using namespace Launcher;
+    auto& stack = f.doc->commandStack();
+    auto& l = addLauncher(f);
+    const auto empty = f.json();
+    const ClipSettings s{.length = samples(rate), .end = EndMode::Loop};
+    const auto a = drop(f, l, 0, 0, ">value#1", s).id();
+    const auto b = drop(f, l, 1, 0, ">value#2", s).id();
+    CHECK(gives(l.clips.at(a), valuesOf(l, 0)));
+    CHECK(gives(l.clips.at(b), valuesOf(l, 1)));
+    const auto name = laneName(l.lanes(), l.lanes()[0]);
+    CHECK(valuesOf(l, 0).name() == name + " Value Out");
+    CHECK(outputs(l.clips.at(a))->inlets()[0]->name() == "Value Out");
+    stack.undo();
+    stack.undo();
+    CHECK(f.json() == empty);
+    stack.redo();
+    stack.redo();
+
+    auto& to = addPorts(score::test::base_interval(*f.doc), "control>value", f);
+    drop(f, l, 2, 1, ">value#3", s);
+    cable(f, valuesOf(l, 0), *to.inlets()[0]);
+    const auto before = f.json();
+    EditBuilder edit{f.ctx};
+    const auto lane = l.lanes()[0].id;
+
+    SECTION("when it is renamed")
+    {
+      changeLane(edit, l, lane, [](Lane& l) { l.name = "Voice"; });
+      f.submit<Command::EditLanes>(edit);
+      CHECK(valuesOf(l, 0).name() == "Voice Value Out");
+      CHECK(outputs(l.clips.at(a))->inlets()[0]->name() == "Value Out");
+    }
+    SECTION("when it is copied")
+    {
+      duplicateLane(edit, l, lane);
+      f.submit<Command::EditLanes>(edit);
+      const auto copy = l.at(l.lanes()[1].id, l.clips.at(a).scene());
+      REQUIRE(copy);
+      CHECK(gives(*copy, valuesOf(l, 1)));
+      CHECK(to.inlets()[0]->cables().size() == 2);
+    }
+    SECTION("when it is removed")
+    {
+      removeLane(edit, l, lane);
+      f.submit<Command::EditLanes>(edit);
+      CHECK(to.inlets()[0]->cables().empty());
+      CHECK(gives(l.clips.at(b), valuesOf(l, 0)));
+    }
+    SECTION("when a clip changes lanes")
+    {
+      auto p = l.clips.at(a).placement();
+      p.lane = l.lanes()[2].id;
+      edit.place(l.clips.at(a), p);
+      f.submit<Command::MoveClips>(edit);
+      CHECK(gives(l.clips.at(a), valuesOf(l, 2)));
+      // It has its own outlet, which goes nowhere
+      CHECK(to.inlets()[0]->cables().size() == 1);
+    }
+    SECTION("when one is removed")
+    {
+      submit(f, l.userPorts()->makeRemove(valuesOf(l, 0)));
+      CHECK(!outputs(l.clips.at(a)));
+      CHECK(outputs(l.clips.at(b)));
+    }
+    SECTION("when others are added")
+    {
+      submit(f, l.lanePorts().makeAdd(lane, false, Process::PortType::Message, "More"));
+      submit(f, l.lanePorts().makeAdd(lane, false, Process::PortType::Message, {}));
+      CHECK(outputs(l.clips.at(a))->inlets().size() == 3);
+      CHECK(outputs(l.clips.at(b))->inlets().size() == 1);
+      const auto all = l.lanePorts().inClipsOf(lane, false);
+      REQUIRE(all.size() == 3);
+      const auto there = f.json();
+      submit(f, l.userPorts()->makeRemove(*all[1]));
+      stack.undo();
+      CHECK(f.json() == there);
+      stack.undo();
+    }
+    const auto after = f.json();
+    stack.undo();
+    CHECK(f.json() == before);
+    stack.redo();
+    CHECK(f.json() == after);
+    for(auto doc : {score::test::reload_via_json(score::GUIAppContext(), *f.doc),
+                    score::test::reload_via_bytes(score::GUIAppContext(), *f.doc)})
+    {
+      REQUIRE(doc);
+      CHECK(score::test::save_as_json(*doc) == after);
+    }
+  });
+}
+
+TEST_CASE("The values of the clips leave their lane", "[launcher][outputs][execution]")
+{
+  withPorts([](Fixture& f) {
+    auto& l = addLauncher(f);
+    const ClipSettings s{.length = samples(rate), .end = EndMode::Loop};
+    const auto a = drop(f, l, 0, 0, ">value#1", s).id();
+    const auto b = drop(f, l, 1, 0, ">value#2", s).id();
+    auto& to = addPorts(score::test::base_interval(*f.doc), "control>value", f);
+    cable(f, valuesOf(l, 0), *to.inlets()[0]);
+
+    score::test::OfflinePlayback p{*f.doc};
+    p.play(4);
+    CHECK(received(p, to).empty());
+    Launcher::launch(l, {.clip = b, .kind = Launcher::Request::Start});
+    p.play(4);
+    CHECK(received(p, to).empty());
+    Launcher::launch(l, {.clip = a, .kind = Launcher::Request::Start});
+    p.play(4);
+    CHECK(received(p, to) == std::vector{own + 1});
+    Launcher::launch(
+        l, {.lane = l.lanes()[0].id, .quantization = 0.,
+            .kind = Launcher::Request::StopLane});
+    p.play(4);
+    CHECK(received(p, to).empty());
   });
 }
 

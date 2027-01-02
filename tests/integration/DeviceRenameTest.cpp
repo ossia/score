@@ -16,6 +16,11 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#endif
 #include <ControlSurface/Commands.hpp>
 #include <Messages/MessagesCommands.hpp>
 #include <Messages/MessagesEdit.hpp>
@@ -147,6 +152,36 @@ TEST_CASE("Everything that uses a device follows its new name", "[explorer][addr
           State::Message{address("dev:/pad"), 1.f}});
       uses_more("control surface");
     }
+#if defined(SCORE_TEST_HAS_CLIPS)
+    {
+      auto proc
+          = score::test::add_process(doc, "6b1f0f3a-6a0b-4b0e-9d53-3e1b7f0a4c58", {});
+      REQUIRE(proc);
+      auto& launcher = static_cast<Clips::Launcher::Model&>(*proc);
+      Scenario::Command::Macro m{new Clips::Command::EditLauncher, ctx};
+      Clips::Launcher::Grid grid{m, launcher};
+      const auto [lane, scene] = grid.cell({0, 0});
+      const auto id = grid.edit.create(
+          launcher, lane, scene, TimeVal::fromMsecs(1000), [&](auto&) {});
+      m.submit(new Clips::Command::AddClips{grid.edit.finish()});
+      auto& clip = launcher.clips.at(id);
+      auto in_clip = m.createProcess(
+          clip.content(), Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {},
+          {});
+      REQUIRE(in_clip);
+      m.submit(new Process::ChangePortAddress{
+          *in_clip->outlets()[0], address("dev:/pad")});
+      m.commit();
+      uses_more("curve in a clip");
+
+      Clips::EditBuilder e{ctx};
+      auto p = clip.placement();
+      p.launch.trigger = {expression("{ %dev:/1/on/36% impulse }")};
+      e.place(clip, p);
+      disp.submit(new Clips::Command::SetClipsLaunch{e.finish()});
+      uses_more("trigger of a clip");
+    }
+#endif
 
     const auto before = score::test::save_as_json(doc);
     const int index = doc.commandStack().currentIndex();

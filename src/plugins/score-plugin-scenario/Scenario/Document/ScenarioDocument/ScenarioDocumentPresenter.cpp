@@ -65,7 +65,6 @@
 #include <LocalTree/ScriptableReference.hpp>
 #include <Library/Snippet.hpp>
 
-#include <score/model/Skin.hpp>
 #include <QTimer>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
@@ -1132,8 +1131,6 @@ void ScenarioDocumentPresenter::startTimeBar()
   gv.currentTimebar = &displayedInterval().duration;
   gv.timebarPlaying = true;
   updateTimeBar();
-
-  view().updateBackgroundMode();
 }
 
 void ScenarioDocumentPresenter::stopTimeBar()
@@ -1188,10 +1185,12 @@ void ScenarioDocumentPresenter::on_windowSizeChanged(QSize sz)
 
   view().timeRuler().setWidth(new_w);
 
-  // Update the time interval if the window is greater.
+  // Update the time interval if the window is greater. The nodes, which have more
+  // room, do not show it.
   auto& c = displayedInterval();
   auto visible_rect = view().visibleSceneRect();
-  if(visible_rect.width() > c.duration.guiDuration().toPixels(m_zoomRatio))
+  if(!isNodal()
+     && visible_rect.width() > c.duration.guiDuration().toPixels(m_zoomRatio))
   {
     auto t = TimeVal::fromPixels(visible_rect.width(), m_zoomRatio);
     auto min_time = c.contentDuration();
@@ -1503,13 +1502,16 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
         return;
       auto& sel = self->context().selectionStack;
       const auto type = from->type();
+      const auto named = [&](Process::ProcessModel& created, score::Dispatcher& disp) {
+        keepPickedName(created, p.name, self->context().app, disp);
+      };
       if(auto outlet = qobject_cast<const Process::Outlet*>(from.data()))
       {
         if(p.preset)
           loadPresetAfterPort(*self, *p.preset, *source, *outlet);
         else
           createProcessAfterPort(
-              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, {},
+              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, named,
               *source, *outlet);
         // They select the new process
         if(auto added = selectedProcess(sel); added && added != source)
@@ -1522,7 +1524,7 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
           loadPresetBeforePort(*self, *p.preset, *source, *inlet);
         else
           createProcessBeforePort(
-              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, {},
+              *self, Process::ProcessData{p.key, {}, p.customData}, std::nullopt, named,
               *source, *inlet);
         if(auto added = selectedProcess(sel); added && added != source)
           if(auto next = firstInletOfType(*added, type))
@@ -1531,6 +1533,20 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
     },
         Library::PickerOptions{portFilter(*port)});
     return;
+  }
+
+  {
+    auto& gv = view().view();
+    const QPoint at = gv.mapFromGlobal(QCursor::pos());
+    if(gv.viewport()->rect().contains(at))
+      for(auto item = gv.itemAt(at); item; item = item->parentItem())
+        if(auto adds = dynamic_cast<AddsProcesses*>(item);
+           adds && adds->addProcessAt(gv.mapToScene(at)))
+          return;
+    // The keyboard may be in it with the mouse elsewhere
+    if(auto adds = dynamic_cast<AddsProcesses*>(gv.scene()->focusItem());
+       adds && adds->addProcessAt(gv.mapToScene(at)))
+      return;
   }
 
   // The emptiness of the graph of a process: anything can go there.
@@ -2681,11 +2697,15 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
     return;
   }
 
-  // The first time a box holding only nodes is opened: as nodes, where they
-  // are all shown. After that, each interval is shown in the mode it was
-  // left in.
-  // The interval keeps, in the document, whether that was decided.
-  if(!interval.viewModeSettled() && !interval.processes.empty())
+  // Until a mode is chosen for it: what has something in time is shown in time, and
+  // the others as nodes. The interval keeps, in the document, whether one was.
+  // The inputs and outputs that a clip gets from its lane are nothing in it yet.
+  const bool hasContent
+      = ossia::any_of(interval.processes, [](const Process::ProcessModel& p) {
+    return !p.madeByParent();
+  });
+  if(!interval.viewModeSettled() && hasContent
+     && &interval != &model().baseInterval())
   {
     const auto& slots = interval.smallView();
     const bool onlyNodes

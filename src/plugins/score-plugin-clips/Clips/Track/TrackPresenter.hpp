@@ -5,6 +5,7 @@
 
 #include <Clips/Commands/OngoingEdit.hpp>
 #include <Clips/Commands/Operations.hpp>
+#include <Clips/Launcher/LauncherView.hpp>
 #include <Clips/Track/TrackView.hpp>
 
 #include <QMimeData>
@@ -100,6 +101,7 @@ private:
   struct Shown
   {
     std::vector<QPointer<View>> tracks;
+    std::vector<QPointer<Launcher::View>> launchers;
   };
   [[nodiscard]] Shown shown() const;
   //! Those of the tracks of the interval of `from`, from top to bottom.
@@ -132,6 +134,15 @@ private:
   bool restackSelected(EditBuilder& edit, int up) const;
   void moveGrabbed(TimeVal delta);
   void copyGrabbed(TimeVal delta);
+  [[nodiscard]] Launcher::View* launcherUnder(QPointF pos) const;
+  //! They stay in the track too.
+  void copyTo(
+      Launcher::View& launcher, QPointF pos, const std::vector<TrackClip*>& clips,
+      const std::vector<int>& rows);
+  //! The clips which are dragged, by track then by date, and how far below the
+  //! first track each of them is.
+  [[nodiscard]] std::pair<std::vector<TrackClip*>, std::vector<int>> grabbedByRow() const;
+
   [[nodiscard]] bool snaps() const;
   [[nodiscard]] double pixelsBetween(TimeVal a, TimeVal b) const;
   //! The start or the end of a clip, if there is one near `date` on screen.
@@ -212,6 +223,7 @@ private:
   //! The tracks of what is dragged, as they were
   std::vector<std::pair<const Model*, std::vector<RowItem>>> m_stacks;
   QPointer<TrackClip> m_main;
+  QPointer<Launcher::View> m_launcher;
   //! Those which show where a click would cut
   std::vector<QPointer<View>> m_cut;
   //! While something is dragged

@@ -3,6 +3,7 @@
 
 #include <Clips/Commands/CommandFactory.hpp>
 #include <Clips/Commands/Edit.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
 #include <Clips/Track/TrackModel.hpp>
 
 #include <Scenario/Commands/MoveBaseEvent.hpp>
@@ -54,9 +55,34 @@ public:
   using ClipsCommand::ClipsCommand;
 };
 
+//! What the clips are for, once the launcher plays other scenes
+class SCORE_PLUGIN_CLIPS_EXPORT ChangeScenes final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), ChangeScenes, "Change the scenes of clips")
+public:
+  ChangeScenes(const Launcher::Model& launcher, Launcher::Model::Placement after);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<Launcher::Model> m_launcher;
+  Launcher::Model::Placement m_before, m_after;
+};
+
 class SCORE_PLUGIN_CLIPS_EXPORT MoveClips final : public ClipsCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), MoveClips, "Move clips")
+public:
+  using ClipsCommand::ClipsCommand;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT LoadLauncherPreset final : public ClipsCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), LoadLauncherPreset, "Load a preset")
 public:
   using ClipsCommand::ClipsCommand;
 };
@@ -187,6 +213,48 @@ public:
   using ClipsCommand::ClipsCommand;
 };
 
+class SCORE_PLUGIN_CLIPS_EXPORT SetClipsLaunch final : public ClipsCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), SetClipsLaunch, "Change how clips are launched")
+public:
+  using ClipsCommand::ClipsCommand;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT EditLanes final : public ClipsCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), EditLanes, "Edit the lanes of a launcher")
+public:
+  using ClipsCommand::ClipsCommand;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT SetFirstNote final : public ClipsCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), SetFirstNote, "Change the first note of a launcher")
+public:
+  using ClipsCommand::ClipsCommand;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT EditLauncher final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), EditLauncher, "Edit a launcher")
+public:
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT DropInLauncher final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), DropInLauncher, "Drop in a launcher")
+public:
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+};
+
+class SCORE_PLUGIN_CLIPS_EXPORT WritePerformance final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), WritePerformance, "Write a performance in tracks")
+};
+
 class SCORE_PLUGIN_CLIPS_EXPORT DropInTrack final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), DropInTrack, "Drop in a track")
@@ -259,3 +327,9 @@ private:
 PROPERTY_COMMAND_T(
     Clips, SetTrackArmed, Track::Model::p_armed, "Arm a track")
 SCORE_COMMAND_DECL_T(Clips::SetTrackArmed)
+PROPERTY_COMMAND_T(
+    Clips, SetTrackLane, Track::Model::p_lane, "Link a track to a lane")
+SCORE_COMMAND_DECL_T(Clips::SetTrackLane)
+PROPERTY_COMMAND_T(
+    Clips, SetFollowsScenes, Launcher::Model::p_followsScenes, "Follow the scenes")
+SCORE_COMMAND_DECL_T(Clips::SetFollowsScenes)

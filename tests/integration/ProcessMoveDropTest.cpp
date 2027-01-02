@@ -15,6 +15,13 @@
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Track/Drop.hpp>
+#include <Clips/Track/TrackModel.hpp>
+#endif
 #include <Midi/MidiProcess.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -277,6 +284,48 @@ TEST_CASE("A slot dragged with Alt stays where it is when it is dropped on what 
   });
 }
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE("A track or a launcher dropped on itself stays where it is", "[drop][process][move][clips]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& track = m.createProcessInNewSlot<Clips::Track::Model>(root, {});
+    auto& launcher = m.createProcessInNewSlot<Clips::Launcher::Model>(root, {});
+    m.commit();
+
+    const auto before = score::test::save_as_json(*doc);
+    const auto stays = [&] {
+      score::test::settle();
+      const bool same = score::test::save_as_json(*doc) == before;
+      CHECK(same);
+    };
+
+    for(const Process::ProcessModel* proc :
+        {(const Process::ProcessModel*)&track, (const Process::ProcessModel*)&launcher})
+    {
+      QMimeData mime;
+      mime.setData(score::mime::layerdata(), slotHeaderDrag(root, *proc));
+      if(proc == &track)
+      {
+        Scenario::Command::Macro drop{new Clips::Command::DropInTrack, doc->context()};
+        CHECK(Clips::Track::drop(drop, track, TimeVal::zero(), mime).empty());
+      }
+      else
+      {
+        Scenario::Command::Macro drop{
+            new Clips::Command::DropInLauncher, doc->context()};
+        CHECK(Clips::Launcher::drop(drop, launcher, {0, 0}, mime).empty());
+      }
+      stays();
+    }
+  });
+}
+
+#endif
 TEST_CASE("A process with a color of its own keeps it", "[process][move][color]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

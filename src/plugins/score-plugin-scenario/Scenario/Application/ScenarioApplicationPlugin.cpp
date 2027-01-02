@@ -436,6 +436,7 @@ void ScenarioApplicationPlugin::on_presenterFocused(Process::LayerPresenter* pre
       auto& proc = context.applicationPlugin<Process::ApplicationPlugin>();
       QMenu menu(qApp->activeWindow());
       pres->fillContextMenu(menu, pos, pt2, proc.m_layerCtxMenuManager);
+      score::showHelpOfEntries(menu);
       menu.exec(pos);
       menu.close();
         });

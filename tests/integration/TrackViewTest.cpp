@@ -66,6 +66,9 @@
 #include <Clips/Commands/Forwarding.hpp>
 #include <Clips/Commands/Operations.hpp>
 #include <Clips/Commands/DropContent.hpp>
+#include <Clips/Launcher/LauncherCopy.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
 #include <Clips/Settings/ClipsSettings.hpp>
 #include <Clips/Track/Copy.hpp>
 #include <Clips/Track/Drop.hpp>
@@ -1084,11 +1087,18 @@ struct CountedMime final : QMimeData
 };
 }
 
-TEST_CASE("A preset is read once while it is dragged", "[clips][gui][drop]")
+TEST_CASE("A preset is read once while it is dragged", "[clips][launcher][gui][drop]")
 {
   inFixture([](Fixture& f) {
-    Process::LayerView* view = f.a.view;
-    const Process::ProcessModel& process = f.track;
+    auto& launcher = *score::test::add_process(
+        f.doc,
+        score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Launcher::Model>::get().impl()),
+        {});
+    TrackLayer grid{launcher, f.pctx, &f.root, 200.};
+    const bool ofTrack = GENERATE(true, false);
+    Process::LayerView* view = ofTrack ? f.a.view : grid.view;
+    const Process::ProcessModel& process = ofTrack ? f.track : launcher;
     CountedMime mime;
     mime.setData(score::mime::processpreset(), process.savePreset().toJson());
     const auto send = [&](QEvent::Type t) {
@@ -1563,11 +1573,12 @@ TEST_CASE("The object tree shows what is in the selected clips", "[clips][gui][o
   });
 }
 
-TEST_CASE("With no track, a file drops as a process", "[clips][gui][drop][settings]")
+TEST_CASE("Files dropped on an interval become what is chosen", "[clips][gui][drop][settings]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     QTemporaryDir dir;
-    const auto sound = dir.filePath("hit.wav"), notes = dir.filePath("notes.mid");
+    const auto sound = dir.filePath("hit.wav"), notes = dir.filePath("notes.mid"),
+               picture = dir.filePath("picture.png");
     score::test::write_ramp_wav(sound, 48000, 48000);
     {
       libremidi::writer writer;
@@ -1580,6 +1591,7 @@ TEST_CASE("With no track, a file drops as a process", "[clips][gui][drop][settin
       std::ostringstream out;
       writer.write(out);
       score::test::write_file(notes, QByteArray::fromStdString(out.str()));
+      QImage{16, 16, QImage::Format_RGB32}.save(picture);
     }
 
     auto doc = score::test::new_document(app);
@@ -1605,6 +1617,10 @@ TEST_CASE("With no track, a file drops as a process", "[clips][gui][drop][settin
       return res;
     };
     score::test::MenuDriver menus;
+    const auto choose = [&](const QString& what) {
+      menus.answer = [=](QMenu& m) { score::test::click(m, what); };
+    };
+
     // As ever where there is no track
     settings.setDroppedFiles(choices.askWithTracks);
     const auto file = GENERATE(false, true) ? notes : sound;
@@ -1614,6 +1630,347 @@ TEST_CASE("With no track, a file drops as a process", "[clips][gui][drop][settin
     CHECK(interval.processes.size() == 1);
     stack.undo();
 
+    settings.setDroppedFiles(choices.ask);
+    choose("New track");
+    REQUIRE(drop(file));
+    CHECK(menus.shown == 1);
+    REQUIRE(tracks().size() == 1);
+    {
+      auto& track = *tracks().front();
+      REQUIRE(track.clips.size() == 1);
+      auto& clip = *track.clips.begin();
+      CHECK(clip.start() == TimeVal::zero());
+      CHECK(clip.selection.get());
+      REQUIRE(score::test::played_by(clip.content()).size() == 1);
+      // As for a process
+      CHECK(interval.duration.defaultDuration() == clip.clip().settings().length);
+    }
+    const auto once = stack.currentIndex();
+
+    settings.setDroppedFiles(choices.askWithTracks);
+    choose("Process");
+    REQUIRE(drop(file));
+    CHECK(menus.shown == 2);
+    CHECK(interval.processes.size() == 2);
+    CHECK(tracks().front()->clips.size() == 1);
+    CHECK(stack.currentIndex() == once + 1);
+    stack.undo();
+
+    menus.answer = [](QMenu& m) { score::test::press_escape(m); };
+    REQUIRE(drop(file));
+    CHECK(menus.shown == 3);
+    CHECK(stack.currentIndex() == once);
+
+    // A clip of a track is made by a drop on the track
+    menus.answer = [](QMenu& m) {
+      for(const auto a : m.actions())
+        CHECK_FALSE(a->text().contains("Clip in"));
+      score::test::press_escape(m);
+    };
+    REQUIRE(drop(file));
+    CHECK(menus.shown == 4);
+    CHECK(stack.currentIndex() == once);
+
+    // Where it fell
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+    m.resizeInterval(interval, ms(60000));
+    m.commit();
+    choose("New track");
+    REQUIRE(drop(file, ms(7000)));
+    CHECK(menus.shown == 5);
+    REQUIRE(tracks().size() == 2);
+    REQUIRE(tracks().back()->clips.size() == 1);
+    CHECK(tracks().back()->clips.begin()->start() == ms(7000));
+    CHECK(interval.duration.defaultDuration() == ms(60000));
+    stack.undo();
+
+    // Nothing is asked for what has no course
+    REQUIRE(drop(picture));
+    CHECK(menus.shown == 5);
+    stack.undo();
+
+    settings.setDroppedFiles(choices.track);
+    REQUIRE(drop(file));
+    CHECK(tracks().size() == 2);
+    settings.setDroppedFiles(choices.clip);
+    REQUIRE(drop(file));
+    CHECK(tracks().size() == 2);
+    CHECK(tracks().back()->clips.size() == 2);
+    settings.setDroppedFiles(choices.process);
+    REQUIRE(drop(file));
+    CHECK(tracks().size() == 2);
+    CHECK(interval.processes.size() == 3);
+    CHECK(menus.shown == 5);
+    settings.setDroppedFiles(choices.ask);
+  });
+}
+
+TEST_CASE("Files dropped in a scenario become what is chosen, and it can be remembered", "[clips][gui][drop][settings]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    QTemporaryDir dir;
+    const auto sound = dir.filePath("hit.wav");
+    score::test::write_ramp_wav(sound, 48000, 48000);
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    QApplication::processEvents();
+    auto& scenario = score::test::base_scenario(*doc);
+    score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc)
+        ->focusFrontProcess();
+    const auto pres = app.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()
+                          .focusedPresenter();
+    REQUIRE(pres);
+    auto& stack = doc->commandStack();
+    auto& settings = app.settings<Clips::Settings::Model>();
+    const Clips::Settings::DroppedFilesChoices choices;
+    REQUIRE(settings.getDroppedFiles() == choices.ask);
+
+    const int steps = stack.currentIndex();
+    const auto drop = [&] {
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(sound)});
+      return app.interfaces<Scenario::DropHandlerList>().drop(*pres, {300., 200.}, mime);
+    };
+    const auto box = [&]() -> Scenario::IntervalModel& {
+      REQUIRE(scenario.intervals.size() == 1);
+      return *scenario.intervals.begin();
+    };
+    score::test::MenuDriver menus;
+    const auto choose = [&](const QString& what) {
+      menus.answer = [=](QMenu& m) { score::test::click(m, what); };
+    };
+
+    menus.answer = [](QMenu& m) { score::test::press_escape(m); };
+    REQUIRE(drop());
+    CHECK(menus.shown == 1);
+    CHECK(menus.items == QStringList{"Process", "New track", "Remember my choice"});
+    CHECK(stack.currentIndex() == steps);
+    CHECK(scenario.intervals.size() == 0);
+
+    choose("New track");
+    REQUIRE(drop());
+    CHECK(menus.shown == 2);
+    CHECK(stack.currentIndex() == steps + 1);
+    {
+      auto& itv = box();
+      REQUIRE(itv.processes.size() == 1);
+      const auto track = qobject_cast<Track::Model*>(&*itv.processes.begin());
+      REQUIRE(track);
+      REQUIRE(track->clips.size() == 1);
+      const auto& clip = *track->clips.begin();
+      CHECK(clip.start() == TimeVal::zero());
+      CHECK(clip.selection.get());
+      CHECK(itv.duration.defaultDuration() == clip.clip().settings().length);
+    }
+    stack.undo();
+    CHECK(scenario.intervals.size() == 0);
+    stack.redo();
+    CHECK(box().processes.size() == 1);
+    stack.undo();
+
+    choose("Process");
+    REQUIRE(drop());
+    CHECK(!qobject_cast<Track::Model*>(&*box().processes.begin()));
+    CHECK(settings.getDroppedFiles() == choices.ask);
+    stack.undo();
+
+    // Kept with a choice only
+    const auto check = [](QMenu& m) {
+      const auto box = m.findChild<QCheckBox*>();
+      CHECK(box);
+      if(box)
+        box->click();
+      CHECK(m.isVisible());
+    };
+    menus.answer = [&](QMenu& m) {
+      check(m);
+      score::test::press_escape(m);
+    };
+    REQUIRE(drop());
+    CHECK(settings.getDroppedFiles() == choices.ask);
+    for(const auto& [what, setting] :
+        {std::pair{"New track", choices.track}, std::pair{"Process", choices.process}})
+    {
+      settings.setDroppedFiles(choices.ask);
+      menus.answer = [&, what = what](QMenu& m) {
+        check(m);
+        score::test::click(m, what);
+      };
+      const int shown = menus.shown;
+      REQUIRE(drop());
+      CHECK(menus.shown == shown + 1);
+      CHECK(settings.getDroppedFiles() == setting);
+      stack.undo();
+      REQUIRE(drop());
+      CHECK(menus.shown == shown + 1);
+      CHECK(
+          bool(qobject_cast<Track::Model*>(&*box().processes.begin()))
+          == (setting == choices.track));
+      stack.undo();
+    }
+    settings.setDroppedFiles(choices.ask);
+  });
+}
+
+TEST_CASE("Each track of a MIDI file can have its own", "[clips][gui][drop][midi]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    QTemporaryDir dir;
+    const auto write = [&](const char* name, std::vector<int> pitches) {
+      libremidi::writer writer;
+      writer.ticksPerQuarterNote = 480;
+      // The first one has the name of the song and no note
+      const auto title = [&](int track, const std::string& text) {
+        libremidi::message msg;
+        msg.bytes = {0xFF, 0x03, uint8_t(text.size())};
+        msg.bytes.insert(msg.bytes.end(), text.begin(), text.end());
+        writer.add_event(0, track, msg);
+      };
+      title(0, "Song");
+      for(std::size_t t = 0; t < pitches.size(); t++)
+      {
+        const int track = int(t) + 1;
+        title(track, "Part " + std::to_string(track));
+        for(int q = 0; q < 4; q++)
+        {
+          writer.add_event(0, track, libremidi::channel_events::note_on(1, pitches[t], 100));
+          writer.add_event(480, track, libremidi::channel_events::note_off(1, pitches[t], 0));
+        }
+      }
+      std::ostringstream out;
+      writer.write(out);
+      const auto path = dir.filePath(name);
+      score::test::write_file(path, QByteArray::fromStdString(out.str()));
+      return QUrl::fromLocalFile(path);
+    };
+    const auto three = write("three.mid", {40, 50, 60}), one = write("one.mid", {70});
+
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    const auto& ctx = doc->context();
+    auto& interval = emptied(score::test::base_interval(*doc));
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
+    m.resizeInterval(interval, ms(60000));
+    m.commit();
+    auto& stack = doc->commandStack();
+    auto& settings = app.settings<Clips::Settings::Model>();
+    const Clips::Settings::DroppedFilesChoices choices;
+    settings.setDroppedFiles(choices.ask);
+    // The interval is not empty: it keeps its length
+    score::test::add_process(*doc, "2c0f8d7e-6d0b-4a3c-9a49-1b5c3e6f70d2", {});
+
+    score::test::MenuDriver menus;
+    bool offered = false;
+    const auto drop = [&](QList<QUrl> urls, const QString& what) {
+      offered = false;
+      menus.answer = [&, what](QMenu& m) {
+        for(const auto a : m.actions())
+          offered |= a->text() == "New track per MIDI track";
+        score::test::click(m, what);
+      };
+      QMimeData mime;
+      mime.setUrls(urls);
+      REQUIRE(app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+          ctx, interval, {}, mime, ms(1000)));
+    };
+    const auto tracks = [&] {
+      std::vector<Track::Model*> res;
+      for(auto& p : interval.processes)
+        if(auto t = qobject_cast<Track::Model*>(&p); t && !t->clips.empty())
+          res.push_back(t);
+      return res;
+    };
+    const auto pitchOf = [](const TrackClip& c) {
+      REQUIRE(score::test::played_by(c.content()).size() == 1);
+      const auto& notes
+          = safe_cast<Midi::ProcessModel&>(*score::test::played_by(c.content()).front()).notes;
+      REQUIRE(notes.size() == 4);
+      return int(notes.begin()->pitch());
+    };
+
+    // With a single track there is nothing to choose
+    drop({one}, "New track");
+    CHECK_FALSE(offered);
+    stack.undo();
+
+    const auto index = stack.currentIndex();
+    drop({three}, "New track per MIDI track");
+    CHECK(offered);
+    CHECK(stack.currentIndex() == index + 1);
+    const auto made = tracks();
+    REQUIRE(made.size() == 3);
+    for(int i = 0; i < 3; i++)
+    {
+      REQUIRE(made[i]->clips.size() == 1);
+      auto& clip = *made[i]->clips.begin();
+      CHECK(clip.start() == ms(1000));
+      CHECK(pitchOf(clip) == 40 + 10 * i);
+      CHECK(clip.metadata().getName() == QStringLiteral("Part %1").arg(i + 1));
+      CHECK(made[i]->metadata().getName() == QStringLiteral("Part %1").arg(i + 1));
+    }
+    stack.undo();
+    CHECK(tracks().empty());
+    stack.redo();
+    CHECK(tracks().size() == 3);
+    stack.undo();
+
+    // One clip with everything
+    drop({three}, "New track");
+    REQUIRE(tracks().size() == 1);
+    REQUIRE(tracks().front()->clips.size() == 1);
+    CHECK(score::test::played_by(tracks().front()->clips.begin()->content()).size() == 3);
+    stack.undo();
+
+    // Two files, one after the other
+    drop({three, one}, "New track per MIDI track");
+    REQUIRE(tracks().size() == 3);
+    const auto clips = tracks().front()->clipsByDate();
+    REQUIRE(clips.size() == 2);
+    CHECK(clips[1]->start() == clips[0]->end());
+    CHECK(pitchOf(*clips[1]) == 70);
+    stack.undo();
+
+    // A menu wants the mouse to move before the click: not the same place twice
+    drop({three}, "New track");
+    stack.undo();
+
+    // In the new box of a scenario too, and as it was chosen for the next ones
+    auto other = score::test::new_document(app);
+    REQUIRE(other);
+    QApplication::processEvents();
+    auto& scenario = score::test::base_scenario(*other);
+    score::IDocument::presenterDelegate<Scenario::ScenarioDocumentPresenter>(*other)
+        ->focusFrontProcess();
+    const auto pres = app.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>()
+                          .focusedPresenter();
+    REQUIRE(pres);
+    menus.answer = [](QMenu& m) {
+      const auto box = m.findChild<QCheckBox*>();
+      CHECK(box);
+      if(box)
+        box->click();
+      score::test::click(m, "New track per MIDI track");
+    };
+    const int asked = menus.shown;
+    for(int n = 0; n < 2; n++)
+    {
+      QMimeData mime;
+      mime.setUrls({three});
+      REQUIRE(app.interfaces<Scenario::DropHandlerList>().drop(*pres, {300., 200.}, mime));
+      CHECK(menus.shown == asked + 1);
+      CHECK(settings.getDroppedFiles() == choices.trackForEach);
+      REQUIRE(scenario.intervals.size() == 1);
+      auto& box = *scenario.intervals.begin();
+      REQUIRE(box.processes.size() == 3);
+      for(auto& p : box.processes)
+      {
+        const auto track = qobject_cast<Track::Model*>(&p);
+        REQUIRE(track);
+        CHECK(track->clips.size() == 1);
+      }
+      other->commandStack().undo();
+      CHECK(scenario.intervals.size() == 0);
+    }
     settings.setDroppedFiles(choices.ask);
   });
 }
@@ -2446,6 +2803,64 @@ TEST_CASE("Clips of several tracks are edited together", "[clips][gui][tracks]")
       CHECK(!f.a.presenter->edits(third));
       CHECK(f.a.presenter->edits(*f.other.clips.begin()));
     }
+  });
+}
+
+TEST_CASE("The clips of a scene go on a track each", "[clips][launcher][gui][drop]")
+{
+  inFixture([](Fixture& f) {
+    auto& launcher = static_cast<Launcher::Model&>(*score::test::add_process(
+        f.doc,
+        score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Launcher::Model>::get().impl()),
+        {}));
+    Scenario::Command::Macro m{new Command::EditLauncher, f.ctx};
+    Launcher::Grid g{m, launcher};
+    std::vector<Id<LauncherClip>> ids;
+    for(int lane = 0; lane < 3; lane++)
+    {
+      const auto [l, s] = g.cell({lane, 0});
+      ids.push_back(g.edit.create(launcher, l, s, ms(300)));
+    }
+    m.submit(new Command::AddClips{g.edit.finish()});
+    m.commit();
+    const auto copy = [&](std::size_t count) {
+      std::vector<LauncherClip*> clips;
+      for(std::size_t i = 0; i < count; i++)
+        clips.push_back(&launcher.clips.at(ids[i]));
+      JSONReader r;
+      copyCells(r, clips);
+      return r.toByteArray();
+    };
+    const auto dropOn = [&](TrackLayer& layer, std::size_t count) {
+      QMimeData mime;
+      mime.setData(clipsMimeType, copy(count));
+      QGraphicsSceneDragDropEvent ev{QEvent::GraphicsSceneDrop};
+      ev.setMimeData(&mime);
+      ev.setPos({500, 50});
+      ev.setScenePos(layer.view->mapToScene(QPointF{500, 50}));
+      ev.setPossibleActions(Qt::CopyAction);
+      ev.setProposedAction(Qt::CopyAction);
+      f.scene.sendEvent(layer.view, &ev);
+    };
+    f.step("with enough tracks", [&] { dropOn(f.a, 2); }, [&] {
+      REQUIRE(f.track.clips.size() == 1);
+      REQUIRE(f.other.clips.size() == 1);
+      CHECK(near(f.track.clips.begin()->start(), 500));
+      CHECK(f.track.clips.begin()->start() == f.other.clips.begin()->start());
+      CHECK(f.other.clips.begin()->layer() == 0);
+      CHECK(f.other.clips.begin()->selection.get());
+    });
+    f.step("with some more to make", [&] { dropOn(f.b, 3); }, [&] {
+      CHECK(f.track.clips.empty());
+      CHECK(f.other.clips.size() == 1);
+      int made = 0;
+      for(auto& proc : score::test::base_interval(f.doc).processes)
+        if(auto t = qobject_cast<Track::Model*>(&proc);
+           t && t != &f.track && t != &f.other)
+          made += t->clips.size() == 1;
+      CHECK(made == 2);
+    });
   });
 }
 

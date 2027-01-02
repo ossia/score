@@ -105,6 +105,11 @@
 #include <QTemporaryDir>
 #include <QElapsedTimer>
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#endif
+
 #if defined(SCORE_TEST_HAS_FX)
 #include <EffectSequencer/Commands/EffectSequencerCommands.hpp>
 #include <EffectSequencer/Model.hpp>
@@ -1569,6 +1574,43 @@ TEST_CASE(
   });
 }
 
+#if defined(SCORE_TEST_HAS_CLIPS)
+TEST_CASE(
+    "The path of an opened clip goes through what holds it",
+    "[integration][ui][gui][clips]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& launcher
+        = static_cast<Clips::Launcher::Model&>(addProcess(*doc, "Clip launcher"));
+    Clips::EditBuilder edit{doc->context()};
+    const Id<Clips::Lane> lane{1};
+    edit.setLanes(launcher, {Clips::Lane{.id = lane, .name = "A"}});
+    const auto id = edit.create(launcher, lane, Id<Process::Scene>{1}, TimeVal::fromMsecs(1000));
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Clips::Command::AddClips{edit.finish()});
+    spin();
+    auto& content = launcher.clips.at(id).content();
+    pres.setDisplayedInterval(&content);
+    spin(200);
+    REQUIRE(&pres.displayedInterval() == &content);
+    // The root, the launcher, the clip
+    CHECK(barItems(*doc) == 5);
+
+    auto bar = doc->view()->centralViews().navigationWidget();
+    QWidget* step{};
+    for(auto w : bar->findChildren<QWidget*>())
+      if(w->toolTip() == launcher.metadata().getName())
+        step = w;
+    REQUIRE(step);
+    score::test::mouseClick(*step, step->rect().center());
+    spin(200);
+    CHECK(pres.displayedProcess() == &launcher);
+  });
+}
+#endif
+
 TEST_CASE(
     "A library double-click adds to what is selected in a process shown alone",
     "[integration][ui][gui]")
@@ -2626,6 +2668,7 @@ TEST_CASE(
 #endif
 #if defined(SCORE_TEST_HAS_CLIPS)
     names.push_back("Track");
+    names.push_back("Clip launcher");
 #endif
     for(const char* name : names)
     {
@@ -2659,6 +2702,16 @@ TEST_CASE(
 #endif
       // The view of the scenario cuts what is taller
       box.setSlotHeight({0, Scenario::Slot::SmallView}, 60.);
+#if defined(SCORE_TEST_HAS_CLIPS)
+      if(auto launcher = qobject_cast<Clips::Launcher::Model*>(proc))
+      {
+        Clips::EditBuilder edit{doc->context()};
+        const Id<Clips::Lane> lane{1};
+        edit.setLanes(*launcher, {Clips::Lane{.id = lane, .name = "A"}});
+        edit.addOutlet(*launcher, lane, Process::PortType::Audio);
+        disp.submit(new Clips::Command::EditLanes{edit.finish()});
+      }
+#endif
       // That of a track comes with its clips.
       if(proc->outlets().empty() && proc->userPorts())
         disp.submit(proc->userPorts()->makeAdd(false, Process::PortType::Audio, {}));
