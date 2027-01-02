@@ -130,6 +130,7 @@ void NodeItem::createWithDecorations()
   m_uiButton = Process::makeExternalUIButton(
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
   m_presetButton = Process::makePresetButton(process, ctx, this, this);
+  m_fullViewButton = Process::makeFullViewButton(process, ctx, this, this);
 
   auto& skin = score::Skin::instance();
   m_label = new score::SimpleTextItem{skin.Light.main, this};
@@ -437,6 +438,12 @@ void NodeItem::updateTitlePos()
   if(m_presetButton)
   {
     m_presetButton->setPos({x0, UiY0});
+    x0 += UiX0 + SpacingIcon;
+  }
+
+  if(m_fullViewButton)
+  {
+    m_fullViewButton->setPos({x0, UiY0});
     x0 += UiX0 + SpacingIcon * 2.;
   }
 
@@ -750,6 +757,7 @@ void NodeItem::recreate()
   m_scriptButton = nullptr;
   m_uiButton = nullptr;
   m_presetButton = nullptr;
+  m_fullViewButton = nullptr;
   m_label = nullptr;
   m_fold = nullptr;
   disconnect(&this->m_model, nullptr, this, nullptr);
@@ -1212,6 +1220,26 @@ bool nodeSelectOnRelease{};
 bool nodeSelectCumulation{};
 //! Where the node was held, from its corner, when its drag out started.
 QPointF nodeDragOutGrab{};
+}
+
+QRectF NodeItem::nameRect() const noexcept
+{
+  if(!m_label)
+    return {};
+  const double x = m_label->pos().x();
+  return {x, m_contentRect.top(), m_contentRect.right() - x, TitleHeight};
+}
+
+void NodeItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
+{
+  if(m_fullViewButton && event->button() == Qt::LeftButton
+     && nameRect().contains(event->pos()))
+  {
+    event->accept();
+    Process::showFullView(m_model);
+    return;
+  }
+  QGraphicsItem::mouseDoubleClickEvent(event);
 }
 
 void NodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event)

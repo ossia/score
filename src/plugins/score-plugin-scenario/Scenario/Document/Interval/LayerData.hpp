@@ -137,6 +137,10 @@ public:
 
   const Process::ProcessModel& model() const noexcept { return *m_model; }
 
+  //! Layers made with the factory's full view (LayerFactory::makeFullView):
+  //! the process shown alone in the main view.
+  void setProcessFullView(bool b) noexcept { m_processFullView = b; }
+
   const std::vector<Layer>& layers() const noexcept { return m_layers; }
 
   static void disconnect(const Process::ProcessModel& proc, QObject& intervalPresenter);
@@ -148,6 +152,7 @@ private:
   qreal m_slotY{};
   qreal m_width{};
   qreal m_defaultWidth{};
+  bool m_processFullView{};
 };
 
 }
