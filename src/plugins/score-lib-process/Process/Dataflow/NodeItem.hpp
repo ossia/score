@@ -13,6 +13,8 @@
 #include <score_lib_process_export.h>
 
 #include <functional>
+#include <memory>
+#include <optional>
 
 #include <verdigris>
 namespace score
@@ -55,6 +57,9 @@ public:
       QGraphicsItem* parent);
   const Id<Process::ProcessModel>& id() const noexcept;
   ~NodeItem();
+
+  //! contentRect() of the node of a process, which may not be shown.
+  static QRectF measure(const Process::ProcessModel& model, const Process::Context& ctx);
 
   void setParentDuration(TimeVal r);
   void setPlayPercentage(float f, TimeVal parent_dur);
@@ -180,6 +185,7 @@ private:
   static void paintNode(QPainter* painter, bool selected, bool hovered, QRectF rect);
 
   // Title
+  QGraphicsItem* m_stateButton{};
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};

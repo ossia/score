@@ -1,8 +1,17 @@
 #pragma once
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
+#include <score/widgets/FormRows.hpp>
+
 #include <score_lib_process_export.h>
+
+#include <array>
+#include <optional>
+#include <vector>
+
+class QToolButton;
 
 namespace score
 {
@@ -21,6 +30,7 @@ class Inlet;
 class Outlet;
 class ControlInlet;
 class ControlOutlet;
+class PortAddressComboBox;
 }
 namespace score
 {
@@ -87,7 +97,7 @@ public:
       Inspector::Layout& lay, QWidget* parent);
 
   //! The row of a port whose only setting is the address picker, and its cables.
-  static void setupAddressPort(
+  static PortAddressComboBox* setupAddressPort(
       const Process::Port& port, const score::DocumentContext& ctx,
       Inspector::Layout& lay, QWidget* parent);
 
@@ -145,10 +155,25 @@ public:
   PortListWidget(
       const Process::ProcessModel& proc, const score::DocumentContext& ctx,
       QWidget* parent);
+  ~PortListWidget() override;
 
+  //! The rows of the ports that are still there are kept, and moved if they have to.
   void reload();
 
 private:
+  struct Shown;
+  struct PortRows;
+  struct List
+  {
+    const char* name{};
+    Inspector::Section* section{};
+    QPointer<QToolButton> add;
+    //! In the order of the form, which has no other rows
+    std::vector<PortRows> rows;
+    std::optional<Inspector::FormRows> form;
+    bool expanded{true};
+  };
+
   const Process::ProcessModel& m_process;
   const score::DocumentContext& m_ctx;
   Inspector::Section* m_inputs{};

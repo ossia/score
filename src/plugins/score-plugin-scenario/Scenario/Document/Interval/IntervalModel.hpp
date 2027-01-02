@@ -191,6 +191,10 @@ public:
   double storedSlotHeight(const SlotId& slot) const;
   //! 0 sets the full view's nodal slot back to following the small view's
   void setSlotHeight(const SlotId& slot, double height);
+  //! In the full view, for the slots whose height was never changed. Not saved.
+  void setSharedSlotHeight(double height) noexcept { m_sharedSlotHeight = height; }
+  [[nodiscard]] bool sharesHeight(const SlotId& slot) const;
+  [[nodiscard]] double shownSlotHeight(const Process::ProcessModel& proc) const noexcept;
   double getHeight() const noexcept;
 
   //! Must be called with a process which is a child of this interval.
@@ -407,6 +411,7 @@ private:
   //! Set once the full view's nodal slot is resized: until then it is as
   //! tall as the small view's, where the nodes were fitted
   double m_nodalFullViewSlotHeight{0};
+  double m_sharedSlotHeight{0};
   double m_quantRate{-1.0};
   int m_exclusiveGroup{-1};
   int m_runCount{};

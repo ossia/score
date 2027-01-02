@@ -38,6 +38,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
+#include <Scenario/Document/Minimap/OverviewButton.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
@@ -128,6 +129,33 @@ ZoomRatio ScenarioDocumentPresenter::zoomRatio() const noexcept
 ScenarioDocumentView& ScenarioDocumentPresenter::view() const noexcept
 {
   return safe_cast<ScenarioDocumentView&>(m_view);
+}
+
+namespace
+{
+//! Its arrow is centred on the capitals of the address beside it, which are not
+//! in the middle of the line
+class BackButton final : public QToolButton
+{
+  void paintEvent(QPaintEvent*) override
+  {
+    QStylePainter p{this};
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+    opt.icon = {};
+    p.drawComplexControl(QStyle::CC_ToolButton, opt);
+
+    // The arrow is from 1/8 to 6/8 of the height of its icon
+    constexpr double arrowCenter = 3.5 / 8.;
+    const QFontMetricsF text{score::Skin::instance().Bold10Pt};
+    const double y = (height() - text.height()) / 2. + text.ascent()
+                     - text.capHeight() / 2. - arrowCenter * iconSize().height();
+    icon().paint(
+        &p, QRect{QPoint{(width() - iconSize().width()) / 2, qRound(y)}, iconSize()},
+        Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled,
+        isDown() ? QIcon::On : QIcon::Off);
+  }
+};
 }
 
 ScenarioDocumentPresenter::ScenarioDocumentPresenter(
@@ -267,6 +295,10 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
 
   con(view().minimap(), &Minimap::visibleRectChanged, this,
       &ScenarioDocumentPresenter::on_minimapChanged);
+  view().extendButton().setAction(
+      [this] { extendShownDuration(); }, [this] { return extendedDuration(); });
+  view().fitButton().setAction(
+      [this] { setLargeView(); }, [this] { return wholeDuration(); });
 
   con(view(), &ScenarioDocumentView::requestTransport, this,
       &ScenarioDocumentPresenter::on_requestTransport);
@@ -351,12 +383,12 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       auto& views = docView->centralViews();
       views.setNavigationWidget(&bar);
 
-      auto back = new QToolButton;
+      auto back = new BackButton;
       back->setObjectName("BackButton");
       back->setIcon(makeIcons(
-          QStringLiteral(":/icons/arrow_left_on.png"),
-          QStringLiteral(":/icons/arrow_left_off.png"),
-          QStringLiteral(":/icons/arrow_left_disabled.png")));
+          QStringLiteral(":/icons/arrow_up_on.png"),
+          QStringLiteral(":/icons/arrow_up_off.png"),
+          QStringLiteral(":/icons/arrow_up_disabled.png")));
       back->setAutoRaise(true);
       back->setFocusPolicy(Qt::TabFocus);
       score::setSkinIconSize(back, 16);
@@ -1042,17 +1074,20 @@ bool ScenarioDocumentPresenter::showsNoTimeline() const noexcept
   return ossia::get_if<CentralProcessDisplay>(&m_centralDisplay);
 }
 
+TimeVal ScenarioDocumentPresenter::wholeDuration() const
+{
+  auto whole = displayedInterval().contentDuration();
+  // A process shown alone: its own whole length, hosted ones included.
+  if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
+    whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
+  return whole;
+}
+
 void ScenarioDocumentPresenter::setLargeView()
 {
   if(showsNoTimeline())
     return;
-  auto& c = displayedInterval();
-
-  // A process shown alone: its own whole length, hosted ones included.
-  auto whole = c.contentDuration();
-  if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
-    whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
-  c.duration.setGuiDuration(whole);
+  displayedInterval().duration.setGuiDuration(wholeDuration());
 
   updateMinimap();
   // updateMinimap only sizes the minimap once there is a zoom; the large
@@ -1783,6 +1818,29 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
   on_horizontalPositionChanged(0);
 }
 
+TimeVal ScenarioDocumentPresenter::extendedDuration() const
+{
+  const TimeVal cur = displayedInterval().duration.guiDuration();
+  return std::max(cur, std::min(TimeVal{cur * 1.5}, ZoomPolicy::maxGuiDuration));
+}
+
+void ScenarioDocumentPresenter::extendShownDuration()
+{
+  auto& map = view().minimap();
+  if(showsNoTimeline() || map.width() <= 0.)
+    return;
+
+  auto& c = displayedInterval();
+  const TimeVal cur = c.duration.guiDuration();
+  const TimeVal longer = extendedDuration();
+  if(longer <= cur || cur <= TimeVal::zero())
+    return;
+  // From the date it starts at to the new end
+  const double left = map.leftHandle() * double(cur.impl) / longer.impl;
+  c.duration.setGuiDuration(longer);
+  map.modifyHandles(left, map.width());
+}
+
 void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
 {
   // Nothing to fit to yet: the view is not laid out. The zoom would come
@@ -2353,6 +2411,8 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
         *this);
   }
   displayedElements.setDisplayedElements(std::move(elements));
+  // Theirs only follow the selection while they are shown
+  displayedElements.setSelection(ctx.selectionStack.currentSelection());
 
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
   updateBackButton();

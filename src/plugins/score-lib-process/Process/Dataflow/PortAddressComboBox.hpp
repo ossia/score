@@ -12,6 +12,8 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
+#include <vector>
 #include <verdigris>
 
 namespace Device
@@ -74,18 +76,37 @@ public:
   void setAddress(const State::AddressAccessor& addr);
   const State::AddressAccessor& address() const noexcept { return m_address; }
 
+  //! One more entry at the end of the drop-down, that does something else than set
+  //! an address: only a click on it does, not the wheel nor the keyboard. It is there
+  //! while `available` is true.
+  void addAction(
+      const QString& name, std::function<void()> action,
+      std::function<bool()> available = {});
+
   //! Rebuilds the drop-down from the devices.
   void reload();
 
+  void showPopup() override;
+  void hidePopup() override;
+
   void addressChanged(const State::AddressAccessor& arg_1)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, addressChanged, arg_1)
-
-  void showPopup() override;
 
   //! Without the device, unless it is being edited: for narrow places.
   void setShort(bool b);
 
 private:
+  bool eventFilter(QObject* obj, QEvent* event) override;
+  struct Action
+  {
+    QString name;
+    std::function<void()> run;
+    std::function<bool()> available;
+  };
+  std::vector<int> availableActions() const;
+  //! In the entries that are shown, or -1
+  int actionAt(int row) const;
+  void enableActions(bool enabled);
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
 
@@ -100,6 +121,10 @@ private:
 
   QPointer<Device::DeviceList> m_devices;
   State::AddressAccessor m_address;
+  std::vector<Action> m_actions;
+  //! Those which are entries
+  std::vector<int> m_shownActions;
+  int m_clickedAction{-1};
   PortType m_type{};
   bool m_inlet{};
   bool m_reloadPending{};
@@ -111,6 +136,6 @@ private:
  * submits a ChangePortAddress command when the user picks another one.
  */
 SCORE_LIB_PROCESS_EXPORT
-QComboBox* makePortAddressCombo(
+PortAddressComboBox* makePortAddressCombo(
     const Process::Port& port, const score::DocumentContext& ctx, QWidget* parent);
 }

@@ -27,11 +27,13 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
+#include <QDropEvent>
 #include <QGraphicsScene>
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsView>
-#include <QPointer>
 #include <QMimeData>
+#include <QPointer>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -163,6 +165,60 @@ TEST_CASE("A slot dragged by its header in the full view, dropped on an interval
     CHECK(box->processes.empty());
     CHECK(root.fullView().front().process == roll->id());
     CHECK(doc->commandStack().currentIndex() == index + 1);
+  });
+}
+
+TEST_CASE("A process dropped on the title of an interval goes in it", "[drop][process][title][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.2);
+      box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.2});
+      m.commit();
+    }
+    score::test::settle();
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(presenter);
+    auto& view = presenter->view().view();
+    Scenario::TemporalIntervalHeader* title{};
+    for(auto* item : view.scene()->items())
+      if(auto* v = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+         v && &v->presenter().model() == box)
+        title = static_cast<const Scenario::TemporalIntervalPresenter&>(v->presenter())
+                    .header();
+    REQUIRE(title);
+
+    Process::ProcessData data;
+    data.key = Metadata<ConcreteKey_k, Midi::ProcessModel>::get();
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(data);
+
+    const auto intervals = scenar.intervals.size();
+    for(const double y : {4., 16.})
+    {
+      INFO(y);
+      const QPoint at = view.mapFromScene(title->mapToScene(QPointF{40., y}));
+      QDragEnterEvent enter{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &enter);
+      QDragMoveEvent over{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &over);
+      QDropEvent drop{at, Qt::CopyAction, &mime, Qt::LeftButton, {}};
+      QApplication::sendEvent(view.viewport(), &drop);
+      score::test::settle();
+      CHECK(box->processes.size() == 1);
+      CHECK(scenar.intervals.size() == intervals);
+      doc->commandStack().undo();
+      score::test::settle();
+      CHECK(box->processes.empty());
+    }
   });
 }
 

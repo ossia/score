@@ -224,17 +224,14 @@ void TemporalIntervalHeader::updateOverlay()
   }
   else if(!hadRackButton && needsRackButton)
   {
-    m_rackButton = new score::QGraphicsSelectablePixmapToggle{
-        pixmaps.roll, pixmaps.roll_selected, pixmaps.unroll, pixmaps.unroll_selected,
-        this};
+    m_rackButton = new score::QGraphicsPixmapToggle{pixmaps.roll, pixmaps.unroll, this};
     m_rackButton->setToolTip(
         tr("Rack folding\nUnroll or re-roll the processes in this interval."));
 
     connect(
-        m_rackButton, &score::QGraphicsSelectablePixmapToggle::toggled, &m_presenter,
+        m_rackButton, &score::QGraphicsPixmapToggle::toggled, &m_presenter,
         [this] { ((TemporalIntervalPresenter&)m_presenter).changeRackState(); });
 
-    m_rackButton->setSelected(overlayVisible);
     m_overlay = true;
   }
 
@@ -474,19 +471,32 @@ void TemporalIntervalHeader::hoverLeaveEvent(QGraphicsSceneHoverEvent* h)
 
 void TemporalIntervalHeader::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
-  //m_view->dragEnterEvent(event);
-  event->ignore();
+  // Messages make a state in the scenario: an interval does not take them.
+  if(event->mimeData()->hasFormat(score::mime::messagelist()))
+  {
+    event->ignore();
+    return;
+  }
+  m_view->setDropTarget(true);
+  event->accept();
+}
+
+void TemporalIntervalHeader::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
+{
+  event->accept();
 }
 
 void TemporalIntervalHeader::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 {
-  //m_view->dragLeaveEvent(event);
-  event->ignore();
+  m_view->setDropTarget(false);
+  event->accept();
 }
 
 void TemporalIntervalHeader::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  m_view->dropEvent(event);
+  const double x = m_view->mapFromScene(event->scenePos()).x();
+  event->setAccepted(m_view->drop(
+      {std::clamp(x, 0., std::max(0., m_view->defaultWidth())), 0.}, *event->mimeData()));
 }
 }
 

@@ -776,3 +776,29 @@ TEST_CASE(
     CHECK(doc->commandStack().size() == steps + 1);
   });
 }
+
+TEST_CASE("Each choice of a quantization has its sign", "[inspector][quantization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto drawn = [](const QIcon& icon) {
+      return icon.pixmap(QSize{16, 16}, 1.).toImage();
+    };
+    // What leaves it to something else has none
+    CHECK(score::quantizationIcon(-1.).isNull());
+    const auto none = drawn(score::quantizationIcon(0.)),
+               bars = drawn(score::quantizationIcon(0.5)),
+               bar = drawn(score::quantizationIcon(1.)),
+               beat = drawn(score::quantizationIcon(4.));
+    const auto ink = [](const QImage& img) {
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+          n += qAlpha(img.pixel(x, y)) > 40;
+      return n;
+    };
+    CHECK(ink(none) > 0);
+    CHECK(ink(none) < ink(beat));
+    CHECK(ink(beat) < ink(bar));
+    CHECK(bar == bars);
+  });
+}

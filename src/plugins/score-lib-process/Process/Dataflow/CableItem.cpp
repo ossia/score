@@ -2,6 +2,9 @@
 
 #include <score/model/Skin.hpp>
 
+#include <Device/Node/NodeListMimeSerialization.hpp>
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/PortItem.hpp>
@@ -11,6 +14,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <score/graphics/PainterPath.hpp>
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -25,11 +29,13 @@
 #include <State/MessageListSerialization.hpp>
 #include <QGraphicsScene>
 
+#include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QStyleOptionGraphicsItem>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::CableItem)
@@ -529,6 +535,21 @@ CableItem::endNear(QPointF scenePos, QPointF p1, QPointF p2) noexcept
   return GrabbedEnd::None;
 }
 
+static const QGraphicsItem* controlUnder(const QGraphicsScene& scene, QPointF scenePos)
+{
+  for(auto* item : scene.items(scenePos))
+  {
+    if(item->type() == PortItem::Type)
+      return item;
+    if(dynamic_cast<const Process::NodeItem*>(item))
+      return nullptr;
+    if(dynamic_cast<const score::PixmapIconItem*>(item)
+       && dynamic_cast<const Process::NodeItem*>(item->parentItem()))
+      return item;
+  }
+  return nullptr;
+}
+
 void CableItem::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
 {
   const bool onEnd
@@ -597,6 +618,12 @@ void CableItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
   if(m_p2->contains(m_p2->mapFromScene(event->scenePos())))
   {
     disp.select(m_p2->port());
+    event->ignore();
+    return;
+  }
+
+  if(scene() && controlUnder(*scene(), event->scenePos()))
+  {
     event->ignore();
     return;
   }

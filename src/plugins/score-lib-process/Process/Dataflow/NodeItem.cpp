@@ -11,6 +11,7 @@
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/Pixmaps.hpp>
@@ -41,6 +42,7 @@
 
 #include <ossia-qt/invoke.hpp>
 
+#include <QCoreApplication>
 #include <QCursor>
 #include <QDrag>
 #include <QMimeData>
@@ -63,10 +65,8 @@ static const constexpr qreal TitleHeight = NodeItemGeometry::TitleHeight;
 //static const constexpr qreal TitleX0 = 15;
 static const constexpr qreal TitleY0 = -TitleHeight + 2.;
 static const constexpr qreal FoldX0 = 2;
-static const constexpr qreal FoldY0 = TitleY0 + 1;
+static const constexpr qreal IconY0 = TitleY0;
 static const constexpr qreal UiX0 = 16;
-static const constexpr qreal UiY0 = TitleY0 + 1.;
-static const constexpr qreal TitleWithUiX0 = 27;
 static const constexpr qreal SpacingIcon = 3;
 
 static const constexpr qreal FooterHeight = 0.;
@@ -416,38 +416,21 @@ void NodeItem::updateTitlePos()
   if(!m_label)
     return;
 
-  double x0 = FoldX0;
+  double x = FoldX0;
   if(!m_inlets.empty())
-    x0 += InletX0;
+    x += InletX0;
 
-  m_fold->setPos({x0, FoldY0});
-  x0 += UiX0 - FoldX0 + 2.;
-
-  if(m_scriptButton)
+  for(QGraphicsItem* icon :
+      std::initializer_list<QGraphicsItem*>{
+          m_fold, m_presetButton, m_stateButton, m_scriptButton, m_uiButton, m_fullViewButton})
   {
-    m_scriptButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
+    if(!icon)
+      continue;
+    icon->setPos({x, IconY0});
+    x += Process::headerIconPitch;
   }
 
-  if(m_uiButton)
-  {
-    m_uiButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
-  }
-
-  if(m_presetButton)
-  {
-    m_presetButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon;
-  }
-
-  if(m_fullViewButton)
-  {
-    m_fullViewButton->setPos({x0, UiY0});
-    x0 += UiX0 + SpacingIcon * 2.;
-  }
-
-  m_label->setPos({x0, TitleY0});
+  m_label->setPos({x + SpacingIcon, TitleY0});
 }
 
 QSizeF NodeItem::size() const noexcept
@@ -1013,6 +996,23 @@ const Id<Process::ProcessModel>& NodeItem::id() const noexcept
   return m_model.id();
 }
 
+QRectF NodeItem::measure(const Process::ProcessModel& model, const Process::Context& ctx)
+{
+  // Curves need a scene from the start
+  QGraphicsScene scene;
+  auto* const root = scene.addRect(QRectF{});
+  NodeItem item{model, ctx, model.duration(), root};
+  // The controls, then the ports, are made and laid out by queued calls.
+  for(int i = 0; i < 2; i++)
+  {
+    if(auto content = dynamic_cast<QObject*>(item.m_fx))
+      QCoreApplication::sendPostedEvents(content, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&item, QEvent::MetaCall);
+  }
+  item.updateSize();
+  return item.contentRect();
+}
+
 NodeItem::~NodeItem()
 {
   clearDropCableHighlight();
@@ -1188,7 +1188,7 @@ void NodeItem::paint(
     {
       painter->setPen(style.IntervalPlayFill().main.pen1_solid_flat_miter);
       painter->drawLine(
-          QPointF{12., 0.}, QPointF{12. + (width() - 24.) * m_playPercentage, 0.});
+          QPointF{12., -0.5}, QPointF{12. + (width() - 24.) * m_playPercentage, -0.5});
     }
 
   // Resizing handle, in the right strip; NodeResizeCorner draws it otherwise

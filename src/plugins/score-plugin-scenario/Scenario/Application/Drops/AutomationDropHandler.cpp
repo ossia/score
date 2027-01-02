@@ -49,16 +49,8 @@ DropScenario::DropScenario()
 bool DropScenario::drop(
     const ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
 {
-  if(mime.hasUrls())
-  {
-    const auto& doc = pres.context().context;
-    auto& sm = pres.model();
-    auto path = mime.urls().first().toLocalFile();
-    if(QFileInfo{path}.suffix() == QLatin1String(Library::snippetSuffix()))
-      return insertSnippet(pres, pos, path);
-  }
-
-  return false;
+  const auto path = draggedSnippet(mime);
+  return !path.isEmpty() && dropSnippet(pres, pos, path);
 }
 
 DropScoreInScenario::DropScoreInScenario()
@@ -289,11 +281,7 @@ bool DropSnippetInInterval::drop(
     const score::DocumentContext& doc, const IntervalModel& interval, QPointF p,
     const QMimeData& mime)
 {
-  if(!mime.hasUrls())
-    return false;
-  const auto path = mime.urls().first().toLocalFile();
-  if(QFileInfo{path}.suffix() != QLatin1String(Library::snippetSuffix()))
-    return false;
-  return insertSnippetInInterval(doc, interval, p, path);
+  const auto path = draggedSnippet(mime);
+  return !path.isEmpty() && dropSnippetInInterval(doc, interval, p, path);
 }
 }

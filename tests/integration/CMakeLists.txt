@@ -449,6 +449,15 @@ if(TARGET score_plugin_gfx)
     PLUGINS score_plugin_gfx score_plugin_media score_plugin_scenario score_lib_process)
 endif()
 
+
+# The icons of the headers of nodes and slots, as they are painted
+if(TARGET score_plugin_nodal)
+  score_add_test(test_integration_header_icons
+    SOURCES HeaderIconsTest.cpp
+    GUI
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal
+            score_plugin_js score_plugin_automation)
+endif()
 # Editing what a process hosts: removal with and without relinking, copy and
 # paste of a host and of its children, script edits and presets, and the
 # cables of the children through each.
@@ -2263,6 +2272,17 @@ score_add_test(test_integration_process_move_drop_gui
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+score_add_test(test_integration_magnetism_button
+  SOURCES MagnetismButtonTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_engine)
+
+score_add_test(test_integration_snippet_drop
+  SOURCES SnippetDropTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+          score_plugin_library)
+
 score_add_test(test_integration_slot_header_zoom
   SOURCES SlotHeaderZoomTest.cpp
   GUI
@@ -2315,6 +2335,12 @@ if(TARGET score_plugin_js)
 endif()
 score_add_test(test_integration_port_inspector
   SOURCES PortInspectorTest.cpp
+  GUI
+  PLUGINS ${_port_inspector_plugins})
+
+# A change of the ports of a process only touches their rows in its inspector.
+score_add_test(test_integration_port_list
+  SOURCES PortListTest.cpp
   GUI
   PLUGINS ${_port_inspector_plugins})
 

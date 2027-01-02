@@ -1,6 +1,7 @@
 #include "Snippets.hpp"
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
+#include <Scenario/Application/Drops/PresetDrop.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 
 #include <Process/Dataflow/CableCopy.hpp>
@@ -8,6 +9,10 @@
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
+#include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -70,6 +75,10 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QMessageBox>
+#include <QMimeData>
+#include <QPointer>
+#include <QTimer>
+#include <QUrl>
 #include <QObject>
 
 #include <limits>
@@ -374,7 +383,36 @@ saveSelectionAsSnippet(const score::DocumentContext& ctx, QWidget* parent)
       jsonToByteArray(doc), lib.getUserLibraryPath(), form->name, parent, &ctx);
 }
 
-bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& path)
+namespace
+{
+enum class SnippetDrop
+{
+  Add,
+  Replace
+};
+
+//! All that the scenario can be without
+Selection contentOf(const Scenario::ProcessModel& scenario)
+{
+  Selection res;
+  for(const auto& itv : scenario.intervals)
+    res.append(itv);
+  for(const auto& st : scenario.states)
+    if(st.id() != Scenario::startId<StateModel>())
+      res.append(st);
+  for(const auto& ev : scenario.events)
+    if(ev.id() != Scenario::startId<EventModel>())
+      res.append(ev);
+  for(const auto& ts : scenario.timeSyncs)
+    if(ts.id() != Scenario::startId<TimeSyncModel>())
+      res.append(ts);
+  for(const auto& c : scenario.comments)
+    res.append(c);
+  return res;
+}
+
+bool insertSnippet(
+    const ScenarioPresenter& pres, QPointF pos, const QString& path, SnippetDrop drop)
 {
   auto json = readContentFile(path, pres.context().context);
   if(!json.IsObject())
@@ -385,16 +423,23 @@ bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& pa
   {
     if(!json.HasMember("Processes") || !json.HasMember("Cables"))
       return false;
-    return pasteProcessesInNewBox(
-        pres.model(), pres.toScenarioPoint(pos), json, pres.context().context);
+    return drop == SnippetDrop::Add
+           && pasteProcessesInNewBox(
+               pres.model(), pres.toScenarioPoint(pos), json, pres.context().context);
   }
 
   // What nothing leads into starts when the score plays, as a state made by
   // double-clicking does
   const auto& scenario = pres.model();
   Command::Macro m{new Command::InsertSnippetMacro, pres.context().context};
-  auto paste
-      = new Command::ScenarioPasteElements(scenario, json, pres.toScenarioPoint(pos));
+  auto at = pres.toScenarioPoint(pos);
+  if(drop == SnippetDrop::Replace)
+  {
+    if(const auto content = contentOf(scenario); !content.empty())
+      m.removeElements(scenario, content);
+    at.date = TimeVal::zero();
+  }
+  auto paste = new Command::ScenarioPasteElements(scenario, json, at);
   m.submit(paste);
   const auto ledInto = [&](const TimeSyncModel& ts) {
     return ossia::any_of(ts.events(), [&](const auto& ev) {
@@ -409,6 +454,42 @@ bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& pa
         addStartOnPlayTrigger(m, *ts);
   m.commit();
   return true;
+}
+}
+
+bool insertSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& path)
+{
+  return insertSnippet(pres, pos, path, SnippetDrop::Add);
+}
+
+QString draggedSnippet(const QMimeData& mime)
+{
+  if(!mime.hasUrls() || mime.urls().size() != 1)
+    return {};
+  const auto path = mime.urls().front().toLocalFile();
+  return QFileInfo{path}.suffix() == QLatin1String(Library::snippetSuffix()) ? path
+                                                                             : QString{};
+}
+
+bool dropSnippet(const ScenarioPresenter& pres, QPointF pos, const QString& path)
+{
+  // Nodes go in a box of their own there
+  QFile f{path};
+  if(!f.open(QIODevice::ReadOnly))
+    return false;
+  if(const auto json = readJson(f.readAll());
+     !json.IsObject() || !json.HasMember("TimeNodes"))
+    return insertSnippet(pres, pos, path);
+
+  // The menu runs its own event loop
+  const QPointer self{&pres};
+  const auto drop
+      = chooseSameKindDrop({SameKindDrop::AddContent, SameKindDrop::ReplaceContent});
+  if(!self || !drop)
+    return true;
+  return insertSnippet(
+      pres, pos, path,
+      *drop == SameKindDrop::ReplaceContent ? SnippetDrop::Replace : SnippetDrop::Add);
 }
 
 namespace
@@ -590,13 +671,22 @@ std::vector<ObjectPath> loadSnippet(
 }
 }
 
-bool insertSnippetInHost(
+static bool insertSnippetInHost(
     const score::DocumentContext& ctx, const Process::ProcessModel& host,
-    QPointF nodePos, const QString& path)
+    QPointF nodePos, const QString& path, SnippetDrop drop)
 {
   const auto h = host.asHost();
   if(!h)
     return false;
+  std::vector<const Process::ProcessModel*> replaced;
+  if(drop == SnippetDrop::Replace)
+    for(const auto& child : h->childProcesses())
+      if(!Process::ownedByHost(child))
+        replaced.push_back(&child);
+  std::vector<Id<Process::ProcessModel>> before;
+  before.reserve(h->childProcesses().size());
+  for(const auto& child : h->childProcesses())
+    before.push_back(child.id());
   Command::Macro m{new Command::DropChildProcesses, ctx};
   auto pasted = loadSnippet(
       m, ctx, host,
@@ -619,7 +709,62 @@ bool insertSnippetInHost(
   }, nodePos, path);
   if(pasted.empty())
     return false;
+  for(const auto child : replaced)
+    m.submit(new Command::RemoveChildProcess{host, *child});
+  std::vector<const Process::ProcessModel*> added;
+  for(const auto& child : h->childProcesses())
+    if(!ossia::contains(before, child.id()))
+      added.push_back(&child);
+  clearPortNodes(m, h->childProcesses(), added, ctx);
   m.submit(new Command::FollowPasted{std::move(pasted)});
+  m.commit();
+  return true;
+}
+
+bool insertSnippetInHost(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    QPointF nodePos, const QString& path)
+{
+  return insertSnippetInHost(ctx, host, nodePos, path, SnippetDrop::Add);
+}
+
+bool dropSnippetInHost(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    QPointF nodePos, const QString& path)
+{
+  const QPointer self{&host};
+  const auto drop
+      = chooseSameKindDrop({SameKindDrop::AddInside, SameKindDrop::ReplaceContent});
+  if(!self || !drop)
+    return true;
+  // Once the drop is over: it is often on an item of the host, which can be made again
+  QTimer::singleShot(
+      0, const_cast<Process::ProcessModel*>(&host),
+      [&ctx, &host, nodePos, path,
+       how = *drop == SameKindDrop::ReplaceContent ? SnippetDrop::Replace
+                                                   : SnippetDrop::Add] {
+    insertSnippetInHost(ctx, host, nodePos, path, how);
+  });
+  return true;
+}
+
+static bool insertSnippetInInterval(
+    const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
+    const QString& path, SnippetDrop drop)
+{
+  std::vector<Id<Process::ProcessModel>> replaced;
+  if(drop == SnippetDrop::Replace)
+    for(const auto& proc : interval.processes)
+      replaced.push_back(proc.id());
+
+  Command::Macro m{new Command::DropProcessInIntervalMacro, ctx};
+  auto pasted = loadSnippet(m, ctx, interval, nodePos, path);
+  if(pasted.empty())
+    return false;
+  for(const auto& id : replaced)
+    m.removeProcess(interval, id);
+  m.submit(new Command::FollowPasted{std::move(pasted)});
+  m.showRack(interval);
   m.commit();
   return true;
 }
@@ -628,13 +773,30 @@ bool insertSnippetInInterval(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
     const QString& path)
 {
-  Command::Macro m{new Command::DropProcessInIntervalMacro, ctx};
-  auto pasted = loadSnippet(m, ctx, interval, nodePos, path);
-  if(pasted.empty())
-    return false;
-  m.submit(new Command::FollowPasted{std::move(pasted)});
-  m.showRack(interval);
-  m.commit();
+  return insertSnippetInInterval(ctx, interval, nodePos, path, SnippetDrop::Add);
+}
+
+bool dropSnippetInInterval(
+    const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
+    const QString& path)
+{
+  // The one of the whole score keeps its scenario
+  const auto& root
+      = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document).baseInterval();
+  if(&interval == &root || interval.processes.empty())
+    return insertSnippetInInterval(ctx, interval, nodePos, path);
+
+  const QPointer self{&interval};
+  const auto drop
+      = chooseSameKindDrop({SameKindDrop::AddInside, SameKindDrop::ReplaceContent});
+  if(!self || !drop)
+    return true;
+  if(*drop != SameKindDrop::ReplaceContent)
+    return insertSnippetInInterval(ctx, interval, nodePos, path);
+  QTimer::singleShot(
+      0, const_cast<IntervalModel*>(&interval), [&ctx, &interval, nodePos, path] {
+    insertSnippetInInterval(ctx, interval, nodePos, path, SnippetDrop::Replace);
+  });
   return true;
 }
 

@@ -1,6 +1,7 @@
 #include "NodalIntervalView.hpp"
 
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Scenario/Application/Drops/DropOnCable.hpp>
@@ -155,8 +156,8 @@ NodalIntervalView::NodalIntervalView(
   {
     // Zoom handling
     auto item = new score::ZoomItem{this};
-    item->setPos(10, 10);
     m_zoomItem = item;
+    placeZoomControls();
 
     connect(item, &score::ZoomItem::zoom, this, [this] { zoomPlus(); });
     connect(item, &score::ZoomItem::dezoom, this, [this] { zoomMinus(); });
@@ -168,6 +169,9 @@ NodalIntervalView::NodalIntervalView(
     connect(item, &score::ZoomItem::rescale, this, [this] { rescale(); });
     connect(
         this, &score::EmptyRectItem::sizeChanged, this,
+        &NodalIntervalView::placeZoomControls);
+    connect(
+        this, &score::EmptyRectItem::sizeChanged, this,
         &NodalIntervalView::recenterRelativeToView);
 
     if(parent)
@@ -177,6 +181,7 @@ NodalIntervalView::NodalIntervalView(
         auto gv = static_cast<Scenario::ProcessGraphicsView*>(v);
         connect(gv, &ProcessGraphicsView::visibleRectChanged, this, [this] {
           recenterRelativeToView();
+          placeZoomControls();
         }, Qt::DirectConnection);
         if(m_autoCenter)
           new score::FirstUserInput{gv->viewport(), this, [this] {
@@ -235,6 +240,11 @@ void NodalIntervalView::setZoomControlsVisible(bool visible)
 {
   if(m_zoomItem)
     m_zoomItem->setVisible(visible);
+}
+
+void NodalIntervalView::placeZoomControls()
+{
+  m_zoomItem->keepIn(boundingRect(), visibleRect());
 }
 
 QRectF NodalIntervalView::visibleRect() const

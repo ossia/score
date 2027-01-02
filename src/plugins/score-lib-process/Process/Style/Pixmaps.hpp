@@ -1,10 +1,33 @@
 #pragma once
+#include <QColor>
 #include <QPixmap>
+
+#include <cstdint>
 
 #include <score_lib_process_export.h>
 
 namespace Process
 {
+//! The icons of the headers of nodes and slots are 16x16, centred in it
+inline constexpr double headerIconSize = 16.;
+//! From one to the next
+inline constexpr double headerIconPitch = 17.;
+
+enum class IconState : uint8_t
+{
+  //! Also what is not available
+  Off,
+  //! Also what can only be pressed, and, blinking, what waits
+  On
+};
+//! Of the buttons on the score: the same everywhere, unless it does not read there
+[[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor
+iconColor(IconState state, const QColor& ground) noexcept;
+
+//! Of every "+" that adds something: that of what can be dropped. Its text is as others,
+//! and in this colour while it is pointed at or something is dragged over it
+[[nodiscard]] SCORE_LIB_PROCESS_EXPORT QColor addColor(const QColor& ground) noexcept;
+
 // TODO consider to change them into images,
 // since it is a tiny bit more efficient on the raster paint backend
 // TODO reconsider that with RHI in Qt6...
@@ -55,6 +78,12 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 
   QPixmap unroll_small;
   QPixmap roll_small;
+
+  //! Of the buttons that are on, and off: see iconColor
+  QColor on;
+  QColor off;
+  //! Of what adds something: see addColor
+  QColor plus;
 
   QPixmap add;
   QPixmap interval_play;

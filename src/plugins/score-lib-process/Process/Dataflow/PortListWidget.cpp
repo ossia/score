@@ -18,6 +18,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ArrowButton.hpp>
+#include <score/widgets/FormRows.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/InspectorSection.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -26,7 +27,12 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 #include <Process/Dataflow/PortType.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
+#include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExecutionContext.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <score/model/ModelMetadata.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -45,6 +51,17 @@
 
 #include <functional>
 #include <utility>
+#include <State/ValueConversion.hpp>
+#include <core/application/ApplicationSettings.hpp>
+#include <QCursor>
+#include <QLabel>
+#include <QGridLayout>
+#include <QStyleOptionComboBox>
+#include <QWheelEvent>
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
+#include <algorithm>
 namespace Process
 {
 namespace
@@ -174,6 +191,41 @@ private:
 };
 }
 
+//! What the rows of a port are made from and can change without a signal, as when
+//! it is loaded again
+struct PortListWidget::Shown
+{
+  State::AddressAccessor address;
+  std::vector<Path<Process::Cable>> cables;
+  State::Domain domain;
+  double gain{};
+  Process::pan_weight pan;
+
+  explicit Shown(const Port& port)
+      : address{port.address()}
+      , cables{port.cables()}
+  {
+    if(auto control = qobject_cast<const ControlInlet*>(&port))
+      domain = control->domain();
+    else if(auto control = qobject_cast<const ControlOutlet*>(&port))
+      domain = control->domain();
+    else if(auto audio = qobject_cast<const AudioOutlet*>(&port))
+    {
+      gain = audio->gain();
+      pan = audio->pan();
+    }
+  }
+  bool operator==(const Shown&) const = default;
+};
+
+struct PortListWidget::PortRows
+{
+  //! Null once it is deleted, even if another one is where it was
+  QPointer<const Port> port;
+  Shown shown;
+  QPointer<QToolButton> remove;
+};
+
 PortListWidget::PortListWidget(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx,
     QWidget* parent)
@@ -192,6 +244,8 @@ PortListWidget::PortListWidget(
   con(proc, &Process::ProcessModel::inletsChanged, this, &PortListWidget::reload);
   con(proc, &Process::ProcessModel::outletsChanged, this, &PortListWidget::reload);
 }
+
+PortListWidget::~PortListWidget() = default;
 
 void PortListWidget::reload()
 {
@@ -426,6 +480,15 @@ protected:
   QObject* m_watch{};
   bool m_pending{};
 };
+
+//! The width of the panel is never decided by a name.
+void takeWidthLeft(QWidget& text)
+{
+  auto policy = text.sizePolicy();
+  policy.setHorizontalPolicy(QSizePolicy::Ignored);
+  text.setSizePolicy(policy);
+  text.setMinimumWidth(text.fontMetrics().averageCharWidth() * 7);
+}
 
 class PortCablesWidget final : public PortCableWatcher
 {
@@ -675,16 +738,18 @@ void PortWidgetSetup::Drawer::openWithCables(const Process::Port& port) const
   });
 }
 
-void PortWidgetSetup::setupAddressPort(
+PortAddressComboBox* PortWidgetSetup::setupAddressPort(
     const Process::Port& port, const score::DocumentContext& ctx,
     Inspector::Layout& lay, QWidget* parent)
 {
-  auto edit = withAddressStatus(port, makePortAddressCombo(port, ctx, parent), ctx, parent);
-  auto drawer = setupWithDrawer(port, edit, ctx, lay, parent);
+  auto combo = makePortAddressCombo(port, ctx, parent);
+  auto drawer
+      = setupWithDrawer(port, withAddressStatus(port, combo, ctx, parent), ctx, lay, parent);
   addCablesRow(port, ctx, *drawer.layout, drawer.widget);
   lay.addRow(drawer.widget);
   drawer.setOpen(false);
   drawer.openWithCables(port);
+  return combo;
 }
 
 void PortWidgetSetup::setupAlone(

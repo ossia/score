@@ -73,6 +73,19 @@ QModelIndexList ProcessTreeView::selectedDraggableIndexes() const
   return indexes;
 }
 
+QItemSelectionModel::SelectionFlags
+ProcessTreeView::selectionCommand(const QModelIndex& index, const QEvent* event) const
+{
+  // As in the list of presets: Ctrl says what to do where a snippet is dropped, and
+  // does not deselect it when it is pressed
+  if(index.isValid() && event
+     && (event->type() == QEvent::MouseButtonPress
+         || event->type() == QEvent::MouseButtonRelease)
+     && (static_cast<const QMouseEvent*>(event)->modifiers() & Qt::ControlModifier))
+    return QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows;
+  return QTreeView::selectionCommand(index, event);
+}
+
 void ProcessTreeView::startDrag(Qt::DropActions)
 {
   QModelIndexList indexes = selectedDraggableIndexes();

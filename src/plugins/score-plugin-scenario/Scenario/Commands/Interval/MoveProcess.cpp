@@ -32,6 +32,7 @@ MoveProcess::MoveProcess(
     , m_tgt{tgt}
     , m_oldId{processId}
     , m_newId{getStrongId(tgt.processes)}
+    , m_oldColor{src.processes.at(processId).metadata().getColor()}
     , m_oldSmall{src.smallView()}
     , m_tgtSmall{tgt.smallView()}
     , m_oldFull{src.fullView()}
@@ -119,6 +120,7 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
   const bool newCanvas = !src.hasNodalSlot();
   moveProcess(tgt, src, proc, m_newId, m_oldId, ctx);
+  proc.metadata().setColor(m_oldColor);
 
   // The part of a nodal canvas in view, where the canvas comes back or goes
   // away: one that stays may have been moved since. Before the slots, whose
@@ -167,14 +169,14 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot << m_tgtSmall << m_tgtFull << m_oldVisible << m_tgtVisible
+    << m_oldColor << m_addedSlot << m_tgtSmall << m_tgtFull << m_oldVisible << m_tgtVisible
     << m_oldCenter << m_tgtCenter << m_oldScale << m_tgtScale;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot >> m_tgtSmall >> m_tgtFull >> m_oldVisible >> m_tgtVisible
+      >> m_oldColor >> m_addedSlot >> m_tgtSmall >> m_tgtFull >> m_oldVisible >> m_tgtVisible
       >> m_oldCenter >> m_tgtCenter >> m_oldScale >> m_tgtScale;
 }
 }

@@ -51,6 +51,11 @@ struct CyanTint
     keepHue = emphasis.hslSaturationF() > 0.3;
   }
 
+  QColor on() const
+  {
+    return score::readable(keepHue ? QColor{3, 195, 221} : emphasis, background, 3.);
+  }
+
   QPixmap operator()(const QPixmap& src) const
   {
     if(src.isNull())
@@ -80,6 +85,17 @@ struct CyanTint
 };
 }
 
+QColor iconColor(IconState state, const QColor& ground) noexcept
+{
+  const auto& pixmaps = Pixmaps::instance();
+  return score::readable(state == IconState::On ? pixmaps.on : pixmaps.off, ground, 2.);
+}
+
+QColor addColor(const QColor& ground) noexcept
+{
+  return score::readable(Pixmaps::instance().plus, ground, 2.);
+}
+
 Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()
@@ -87,20 +103,11 @@ void Pixmaps::reloadIcons()
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 
-  full_view_off = score::get_pixmap(":/icons/full_view_off.png");
-  full_view_on = score::get_pixmap(":/icons/full_view_on.png");
+  full_view_off = score::get_pixmap(":/icons/full_view.png");
+  full_view_on = score::get_pixmap(":/icons/full_view.png");
 
-  // The arrow of the document's header, in the place of the button above
-  const auto centred = [this](const QPixmap& arrow) {
-    QPixmap res{full_view_on.size()};
-    res.setDevicePixelRatio(full_view_on.devicePixelRatio());
-    res.fill(Qt::transparent);
-    const auto room = res.deviceIndependentSize() - arrow.deviceIndependentSize();
-    QPainter{&res}.drawPixmap(QPointF{room.width() / 2., room.height() / 2.}, arrow);
-    return res;
-  };
-  leave_full_view_off = centred(score::get_pixmap(":/icons/arrow_left_off.png"));
-  leave_full_view_on = centred(score::get_pixmap(":/icons/arrow_left_on.png"));
+  leave_full_view_off = score::get_pixmap(":/icons/leave_full_view.png");
+  leave_full_view_on = score::get_pixmap(":/icons/leave_full_view.png");
 
   show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
   show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
@@ -146,6 +153,16 @@ void Pixmaps::reloadIcons()
       {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
        &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
     *pix = tint(*pix);
+
+  on = tint.on();
+  off = score::readable(
+      score::Skin::instance().LightGray.color(), tint.background, 3.);
+
+  // That of the "+" of the toolbars
+  plus = score::readable(
+      score::readable(QColor{246, 160, 25}, tint.background, 3.),
+      score::Skin::instance().Background1.color(), 3.);
+  add = score::inked(add, plus);
 }
 
 void Pixmaps::reloadSkin()

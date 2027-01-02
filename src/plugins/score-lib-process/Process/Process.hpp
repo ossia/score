@@ -163,6 +163,7 @@ public:
   virtual Selection selectedChildren() const noexcept;
   virtual void setSelection(const Selection& s) const noexcept;
 
+  static constexpr double DefaultSlotHeight = 300.;
   double getSlotHeight() const noexcept;
   void setSlotHeight(double) noexcept;
 
@@ -174,6 +175,8 @@ public:
 
   //! Non-null when this process owns child processes (see ProcessHost).
   virtual ProcessHost* asHost() noexcept { return nullptr; }
+  //! Made and removed by what it is in, not by the user.
+  virtual bool madeByParent() const noexcept { return false; }
   const ProcessHost* asHost() const noexcept
   {
     return const_cast<ProcessModel*>(this)->asHost();

@@ -1,11 +1,15 @@
 #pragma once
+#include <Process/Dataflow/PortType.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <score/model/EntityMap.hpp>
 
 #include <ossia/detail/hash_map.hpp>
 
+#include <QString>
+
 #include <optional>
+#include <span>
 
 #include <score_lib_process_export.h>
 
@@ -16,6 +20,8 @@ struct DocumentContext;
 }
 namespace Process
 {
+class Outlet;
+class Port;
 class ProcessModel;
 
 /**
@@ -39,6 +45,10 @@ public:
   {
     return const_cast<ProcessHost*>(this)->childProcesses();
   }
+
+  //! Whether the host made this child itself and removes it itself: the user
+  //! can neither remove it nor move it elsewhere.
+  virtual bool ownsChild(const ProcessModel&) const noexcept { return false; }
 
   //! The process implementing this interface.
   virtual ProcessModel& hostProcess() noexcept = 0;
@@ -71,4 +81,15 @@ private:
 //! The host of @p obj if it is a process hosting other processes.
 SCORE_LIB_PROCESS_EXPORT ProcessHost* asHost(QObject* obj) noexcept;
 SCORE_LIB_PROCESS_EXPORT const ProcessHost* asHost(const QObject* obj) noexcept;
+
+//! Whether the process was made by its host itself: ProcessHost::ownsChild, or
+//! ProcessModel::madeByParent.
+SCORE_LIB_PROCESS_EXPORT bool ownedByHost(const ProcessModel& proc) noexcept;
+
+//! Whether the outlet is of a process in a graph that is mixed
+//! (ProcessHost::mixesGraphs): its cables then replace its propagation.
+SCORE_LIB_PROCESS_EXPORT bool isInMixedGraph(const Outlet& outlet) noexcept;
+//! Whether what comes out of the outlet goes to the parent of its process.
+SCORE_LIB_PROCESS_EXPORT bool isPropagated(const Outlet& outlet) noexcept;
+
 }

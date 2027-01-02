@@ -10,6 +10,7 @@
 // and tables' column names stand apart from their edges.
 
 #include <score/widgets/ApplicationStyle.hpp>
+#include <score/widgets/Pixmap.hpp>
 #include <score/widgets/SetIcons.hpp>
 
 #include <phantom/phantomstyle.h>
@@ -31,6 +32,7 @@
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
+#include <QPixmapCache>
 #include <QStyleOption>
 #include <QStyleOptionButton>
 #include <QStyleOptionFrame>
@@ -144,7 +146,7 @@ TEST_CASE("Surfaces keep their order on dark and light skins", "[style]")
   }
 }
 
-TEST_CASE("A checked choice sits on an orange tile, a toggle on a quieter one", "[style]")
+TEST_CASE("What is on sits on one tile, a choice as a setting", "[style]")
 {
   int argc = 1;
   char arg0[] = "test";
@@ -183,10 +185,14 @@ TEST_CASE("A checked choice sits on an orange tile, a toggle on a quieter one", 
   // Unchecked: no tile, whatever the base style draws
   CHECK(!orange(draw(QStyle::State_Off, &choice)));
   CHECK(!orange(draw(QStyle::State_Off, &toggle)));
-  // A toggle that is on: a tile of the accent too, quieter than the choice's
-  const QColor on = draw(QStyle::State_On, &toggle);
-  CHECK(orange(on));
-  CHECK(on.red() < chosen.red());
+  CHECK(draw(QStyle::State_On, &toggle) == chosen);
+  for(const auto* w : {&choice, &toggle})
+  {
+    CHECK(draw(QStyle::State_On | QStyle::State_MouseOver, w) == chosen);
+    const auto pressed = draw(QStyle::State_On | QStyle::State_Sunken, w);
+    CHECK(pressed == draw(QStyle::State_Sunken, w));
+    CHECK(!orange(pressed));
+  }
 }
 
 TEST_CASE("A field shows the accent only with the focus", "[style]")
@@ -387,6 +393,53 @@ TEST_CASE("Every skin's selections, edges and accent read", "[style]")
     // A glyph in the accent reads on the window
     CHECK(score::contrast(score::accentInk(pal), window) >= 3.);
   }
+}
+
+TEST_CASE("An icon is reduced once for each scale of the screen", "[style]")
+{
+  App app;
+  const auto icon = [](QColor c) {
+    QPixmap pix{32, 32};
+    pix.fill(Qt::transparent);
+    pix.setDevicePixelRatio(2.);
+    QPainter p{&pix};
+    p.setPen(QPen{c, 1.5});
+    p.drawEllipse(QRectF{2., 2., 11., 11.});
+    return pix;
+  };
+  const auto painted = [](const QPixmap& pix, double ratio) {
+    QImage img{QSize{16, 16} * ratio, QImage::Format_ARGB32_Premultiplied};
+    img.setDevicePixelRatio(ratio);
+    img.fill(Qt::black);
+    QPainter p{&img};
+    score::drawIcon(p, {}, pix);
+    return img;
+  };
+  const auto expected = [](const QPixmap& pix) {
+    auto small = pix.scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    small.setDevicePixelRatio(1.);
+    QImage img{16, 16, QImage::Format_ARGB32_Premultiplied};
+    img.fill(Qt::black);
+    QPainter p{&img};
+    p.drawPixmap(0, 0, small);
+    return img;
+  };
+
+  const auto red = icon(Qt::red), green = icon(Qt::green);
+  REQUIRE(expected(red) != expected(green));
+  for(int i = 0; i < 3; i++)
+  {
+    CHECK(painted(red, 1.) == expected(red));
+    CHECK(painted(green, 1.) == expected(green));
+    CHECK(painted(red, 2.) != painted(green, 2.));
+    if(i == 1)
+      QPixmapCache::clear();
+  }
+
+  auto changed = red;
+  changed.fill(Qt::blue);
+  CHECK(painted(changed, 1.) == expected(changed));
+  CHECK(painted(red, 1.) == expected(red));
 }
 
 TEST_CASE("The default skin's icons stay as drawn", "[style]")

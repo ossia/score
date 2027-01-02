@@ -48,6 +48,7 @@ protected:
   void hoverEnterEvent(QGraphicsSceneHoverEvent* h) override;
   void hoverLeaveEvent(QGraphicsSceneHoverEvent* h) override;
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
+  void dragMoveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
@@ -66,7 +67,7 @@ private:
   QPixmap m_line;
   QPolygonF m_poly;
 
-  score::QGraphicsSelectablePixmapToggle* m_rackButton{};
+  score::QGraphicsPixmapToggle* m_rackButton{};
   score::QGraphicsPixmapToggle* m_mute{};
   score::QGraphicsPixmapButton* m_play{};
   score::QGraphicsPixmapButton* m_stop{};

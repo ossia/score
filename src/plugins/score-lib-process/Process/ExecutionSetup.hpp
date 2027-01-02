@@ -1,21 +1,35 @@
 #pragma once
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortForward.hpp>
+#include <Process/Dataflow/PortType.hpp>
 #include <Process/ExecutionContext.hpp>
 
 #include <score/tools/std/HashMap.hpp>
 
+#include <ossia/dataflow/inlet_target.hpp>
 #include <ossia/detail/flat_map.hpp>
 #include <ossia/detail/small_vector.hpp>
+#include <ossia/editor/scenario/scene_clock.hpp>
 
 #include <QMetaObject>
 
 #include <nano_observer.hpp>
+#include <nano_signal_slot.hpp>
+
+#include <memory>
+#include <vector>
 
 namespace ossia
 {
 class time_process;
 struct audio_outlet;
+namespace nodes
+{
+struct graphics_forward;
+}
+class scene_clock;
+struct scene_follower;
+class value;
 }
 
 namespace Process
@@ -23,6 +37,7 @@ namespace Process
 class ProcessModel;
 class AudioOutlet;
 class Cable;
+struct SceneSettings;
 }
 
 namespace State
@@ -33,6 +48,14 @@ struct AddressAccessor;
 namespace Execution
 {
 struct Transaction;
+//! The scenes of a running interval
+struct RunningScenes
+{
+  std::shared_ptr<ossia::scene_clock> clock;
+  const Process::SceneSettings* settings{};
+  const QObject* interval{};
+};
+
 struct SCORE_LIB_PROCESS_EXPORT SetupContext final
     : public QObject
     , public Nano::Observer

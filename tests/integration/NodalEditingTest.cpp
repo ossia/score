@@ -26,6 +26,9 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/CableItem.hpp>
+#include <ossia/detail/algorithms.hpp>
+
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>

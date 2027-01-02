@@ -219,6 +219,33 @@ bool paste(score::Document& doc, const QMimeData& mime)
 }
 }
 
+TEST_CASE("The header of a process is as wide as its interval", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& base = score::test::base_interval(*doc);
+    addProcess(*doc, "Automation (float)");
+    spin(200);
+    auto fv = fullView(presenterOf(*doc));
+    REQUIRE(fv);
+    REQUIRE(!fv->getSlots().empty());
+    const auto slot = fv->getSlots().front().getLayerSlot();
+    REQUIRE(slot);
+    REQUIRE(slot->headerDelegate);
+    const auto widthOf = [](const QGraphicsItem& item) {
+      return item.boundingRect().width();
+    };
+    const auto left = [&] {
+      return widthOf(*slot->header) - widthOf(*slot->headerDelegate);
+    };
+    const double width = widthOf(*slot->header);
+    const double before = left();
+    base.duration.setGuiDuration(base.duration.guiDuration() * 2.);
+    REQUIRE(widthOf(*slot->header) > width * 1.5);
+    CHECK(std::abs(left() - before) < 1.);
+  });
+}
+
 TEST_CASE("A process with a time axis shows alone in the main view", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -2668,6 +2695,30 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
       REQUIRE(pres.displayedProcess() == proc);
       CHECK(!back->isHidden());
       CHECK(!back->icon().isNull());
+      if(proc == procs.front())
+      {
+        // As high as the capital that starts the address beside it
+        auto nav = doc->view()->centralViews().navigationWidget();
+        auto bar = back->parentWidget();
+        REQUIRE(nav);
+        const QImage img = bar->grab().toImage();
+        const auto centre = [&](QRect in) {
+          const double s = img.devicePixelRatio();
+          int first = -1, last = -1;
+          for(int y = in.top() * s; y < (in.bottom() + 1) * s; y++)
+            for(int x = in.left() * s; x < (in.right() + 1) * s; x++)
+              if(std::abs(qGray(img.pixel(x, y)) - qGray(img.pixel(in.left() * s, y))) > 80)
+              {
+                first = first < 0 ? y : first;
+                last = y;
+              }
+          REQUIRE(first >= 0);
+          return (first + last) / 2. / s;
+        };
+        const QRect arrow = back->geometry();
+        const QRect letter{nav->x(), arrow.y(), 14, arrow.height()};
+        CHECK(std::abs(centre(arrow) - centre(letter)) <= 1.);
+      }
       CHECK(back->statusTip().startsWith("Back\n"));
       back->click();
       spin(100);
@@ -2739,5 +2790,50 @@ TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][
     spin(200);
     CHECK(!headerTips().contains("Full view"));
     CHECK(headerTips().contains("Back"));
+  });
+}
+TEST_CASE("A state that is selected already is shown so when its box is opened", "[integration][ui][gui][select]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto [t, e, st] = m.createDot(scenar, {TimeVal::fromMsecs(1000), 0.2});
+    auto& box = m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(5000), 0.2});
+    m.commit();
+    auto& pres = presenterOf(*doc);
+    auto& around = pres.displayedInterval();
+    auto& selection = doc->context().selectionStack;
+    const auto dot = [&](const Scenario::StateModel& state) {
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Scenario::StateView*>(item);
+           v && &v->presenter().model() == &state)
+          return v->boundingRect().width();
+      FAIL("no state");
+      return 0.;
+    };
+    for(auto* state : {&scenar.states.at(box.startState()), &scenar.states.at(box.endState())})
+    {
+      selection.pushNewSelection({&around});
+      pres.setDisplayedInterval(&box);
+      spin(100);
+      const auto rest = dot(*state);
+      selection.pushNewSelection(Selection{state});
+      spin(20);
+      const auto selected = dot(*state);
+      REQUIRE(selected > rest);
+
+      pres.setDisplayedInterval(&around);
+      spin(100);
+      selection.pushNewSelection(Selection{state});
+      pres.setDisplayedInterval(&box);
+      selection.pushNewSelection(Selection{state});
+      spin(100);
+      REQUIRE(state->selection.get());
+      CHECK(dot(*state) == selected);
+      pres.setDisplayedInterval(&around);
+      spin(100);
+    }
   });
 }

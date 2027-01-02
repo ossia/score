@@ -32,6 +32,8 @@ private:
   void startDrag(Qt::DropActions supportedActions) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
+  QItemSelectionModel::SelectionFlags
+  selectionCommand(const QModelIndex& index, const QEvent* event) const override;
   Library::ProcessData* dataFromViewIndex(QModelIndex);
 };
 }

@@ -29,10 +29,13 @@ TimeSyncPresenter::TimeSyncPresenter(
     , m_view{new TimeSyncView{*this, parentview}}
     , m_triggerView{new TriggerView{m_view}}
 {
-  con(m_model.selection, &Selectable::changed, this, [this](bool b) {
+  const auto select = [this](bool b) {
     m_view->setSelected(b);
     m_triggerView->setSelected(b);
-  });
+  };
+  con(m_model.selection, &Selectable::changed, this, select);
+  if(m_model.selection.get())
+    select(true);
   con(m_model, &TimeSyncModel::waitingChanged, this, [this](bool b) {
     if(b)
       m_triggerView->onWaitStart();
@@ -43,6 +46,9 @@ TimeSyncPresenter::TimeSyncPresenter(
   con(m_model, &TimeSyncModel::pendingTriggerChanged, this,
       [this](bool b) { m_triggerView->setPending(b); });
   m_triggerView->setPending(m_model.pendingTrigger());
+  con(m_model, &TimeSyncModel::latchTriggerChanged, this,
+      [this](bool b) { m_triggerView->setLatched(b); });
+  m_triggerView->setLatched(m_model.latchTrigger());
 
   con(m_model.metadata(), &score::ModelMetadata::ColorChanged, this,
       [this](const score::ColorRef& c) { m_view->changeColor(c.getBrush()); });

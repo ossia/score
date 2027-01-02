@@ -259,7 +259,7 @@ void TemporalIntervalView::paint(
     itemDrawableBottomRight.rx() = std::min(itemDrawableBottomRight.x(), m_defaultWidth);
     const auto backgroundRect = QRectF{
         itemDrawableTopLeft + QPointF{0.5, 2.},
-        itemDrawableBottomRight + QPointF{-0.5, -2.}};
+        itemDrawableBottomRight + QPointF{-1.5, -2.}};
 
     auto brush = m_presenter.model().metadata().getColor().getBrush().main.brush;
     auto col = brush.color();

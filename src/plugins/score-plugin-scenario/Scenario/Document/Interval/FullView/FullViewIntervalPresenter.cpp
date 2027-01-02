@@ -18,10 +18,14 @@
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/Menus/ScenarioContextMenuManager.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
 #include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
+#include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Interval/FullView/SnapLine.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/FullView/TimeSignatureItem.hpp>
 #include <Scenario/Document/Interval/FullView/Timebar.hpp>
@@ -109,6 +113,7 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
 
   con(interval.selection, &Selectable::changed, (FullViewIntervalView*)m_view,
       &FullViewIntervalView::setSelected);
+  ((FullViewIntervalView*)m_view)->setSelected(interval.selection.get());
 
   // Time
   con(interval.duration, &IntervalDurations::defaultDurationChanged, this,
@@ -214,6 +219,46 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
   on_rackChanged();
 }
 
+double FullViewIntervalPresenter::topMargin() const noexcept
+{
+  return FullViewTopMargin;
+}
+
+void FullViewIntervalPresenter::updateSharedHeight()
+{
+  if(m_heightToShare <= 0.)
+    return;
+  double left = m_heightToShare - slotsTop();
+  int count = 0;
+  const auto& slts = m_model.fullView();
+  for(int i = 0; i < std::ssize(slts); i++)
+  {
+    const SlotId slot{std::size_t(i), Slot::FullView};
+    left -= SlotHeader::headerHeight() + SlotFooter::footerHeight();
+    if(m_model.sharesHeight(slot))
+      count++;
+    else
+      left -= m_model.getSlotHeight(slot);
+  }
+  constexpr double least = 80.;
+  if(count > 0)
+    const_cast<IntervalModel&>(m_model).setSharedSlotHeight(
+        std::max(least, std::floor(left / count)));
+}
+
+void FullViewIntervalPresenter::pickProcessToAdd()
+{
+  // The document may be closed before a process is picked.
+  const QPointer self{this};
+  pickProcess(
+      m_context.app, Process::ProcessFlags::SupportsTemporal,
+      [self](const Library::PickedProcess& p) {
+    if(self)
+      addPickedProcessAndSelect(
+          self->context(), new Command::AddProcessInNewSlot, self->model(), p);
+  });
+}
+
 FullViewIntervalPresenter::~FullViewIntervalPresenter()
 {
   delete m_grid;
@@ -298,7 +343,7 @@ void FullViewIntervalPresenter::setupSlot(
     slot.headerDelegate->setParentItem(slot.header);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsToShape);
     // slot.headerDelegate->setFlag(QGraphicsItem::GraphicsItemFlag::ItemClipsChildrenToShape);
-    slot.headerDelegate->setPos(30, 0);
+    slot.headerDelegate->setPos(SlotHeader::handleWidth(), 0);
   }
   {
     slot.footerDelegate = factory->makeFooterDelegate(proc, m_context);
@@ -385,6 +430,28 @@ void FullViewIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
   menu->deleteLater();
 }
 
+namespace
+{
+void setSlotWidth(const LayerSlotPresenter& slot, double width)
+{
+  slot.header->setWidth(width);
+  slot.footer->setWidth(width);
+
+  if(slot.headerDelegate)
+  {
+    slot.headerDelegate->setSize(QSizeF{
+        std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
+        SlotHeader::headerHeight()});
+    slot.headerDelegate->setX(SlotHeader::handleWidth());
+  }
+  if(slot.footerDelegate)
+  {
+    slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
+    slot.footerDelegate->setX(30);
+  }
+}
+}
+
 void FullViewIntervalPresenter::updateProcessShape(
     LayerData& ld, const LayerSlotPresenter& slot)
 {
@@ -396,15 +463,7 @@ void FullViewIntervalPresenter::updateProcessShape(
   auto dwidth = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
   ld.setWidth(width, dwidth);
 
-  slot.header->setWidth(width);
-  slot.footer->setWidth(width);
-
-  slot.headerDelegate->setSize(QSizeF{
-      std::max(0., width - SlotHeader::handleWidth() - SlotHeader::menuWidth()),
-      SlotHeader::headerHeight()});
-  slot.headerDelegate->setX(30);
-  slot.footerDelegate->setSize(QSizeF{width, SlotFooter::footerHeight()});
-  slot.footerDelegate->setX(30);
+  setSlotWidth(slot, width);
 
   ld.parentGeometryChanged();
 }
@@ -824,22 +883,55 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
   if(m_timebars->magneticTimings.empty())
     return {scenarioT, snapToScenario};
 
-  const TimeVal& closestBar
-      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref);
+  const TimeVal bar
+      = closest_element(m_timebars->magneticTimings, event_time_in_parent_ref)
+        - timeDelta;
 
   if(!snapToScenario)
   {
-    return {closestBar - timeDelta, snapToScenario};
+    return {bar, snapToScenario};
   }
   else if(
-      std::abs((closestBar - timeDelta).impl - t.impl)
+      std::abs(bar.impl - t.impl)
       < std::abs(scenarioT.impl - t.impl))
   {
-    return {closestBar - timeDelta, false};
+    return {bar, false};
   }
   else
   {
     return {scenarioT, snapToScenario};
+  }
+}
+
+void FullViewIntervalPresenter::showMagnetism(
+    const QObject* o, const Process::MagneticInfo& at)
+{
+  const auto date = [&]() -> std::optional<TimeVal> {
+    if(!at.snapLine)
+      return {};
+    auto t = at.time;
+    auto itv = Scenario::closestParentInterval(o);
+    while(itv && itv != &m_model)
+    {
+      const auto scenario = qobject_cast<const Scenario::ProcessModel*>(itv->parent());
+      if(!scenario)
+        return {};
+      t = t + itv->date();
+      itv = Scenario::closestParentInterval(scenario);
+    }
+    return itv ? std::optional{t} : std::nullopt;
+  }();
+  // What asks without the mouse holding it is a menu, a drop or a pointer that passes
+  const auto held = view()->scene() && view()->scene()->mouseGrabberItem();
+  if(date && held)
+  {
+    if(!m_snapLine)
+      m_snapLine = new SnapLine{*view()};
+    m_snapLine->show(date->toPixels(m_zoomRatio));
+  }
+  else if(m_snapLine)
+  {
+    m_snapLine->hide();
   }
 }
 
@@ -959,8 +1051,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(
     ld.updateLoops(
         m_context, m_zoomRatio, gui_width, def_width, slot_height, m_view, this);
   }
-  slot.header->setWidth(gui_width);
-  slot.footer->setWidth(gui_width);
+  setSlotWidth(slot, gui_width);
 }
 
 void FullViewIntervalPresenter::on_guiDurationChanged(

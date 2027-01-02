@@ -6,6 +6,7 @@
 #include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
 
 #include <QPointF>
+#include <QPointer>
 #include <QRectF>
 
 #include <vector>
@@ -20,6 +21,15 @@ namespace score
 {
 class EmptyRectItem;
 class SimpleTextItem;
+class ZoomItem;
+}
+namespace Process
+{
+struct Preset;
+}
+namespace Scenario
+{
+class EmptyPlace;
 }
 namespace Dataflow
 {
@@ -134,7 +144,14 @@ private:
   void userMoved() override;
   void viewportChanged() override;
   void placeNodes();
+  void updateEmptyPlace();
+  void placeZoomControls();
+  void placeNodesLater();
 
+  //! And selects it. @p preset is loaded in it, and names it.
+  void addChild(
+      const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+      const Process::Preset* preset = nullptr);
   void resetOwnPorts();
   void layoutOwnPorts();
 
@@ -148,11 +165,14 @@ private:
     score::SimpleTextItem* label{};
   };
   std::vector<OwnPort> m_inlets, m_outlets;
+  score::ZoomItem* m_zoomItem{};
+  Scenario::EmptyPlace* m_emptyPlace{};
   //! In the coordinates of the nodes, what is in the middle of the view
   QPointF m_center{};
   bool m_alone{};
   //! Fits the nodes in the view as they are laid out, until the user pans,
   //! zooms or clicks
   bool m_followNodes{true};
+  bool m_placing{};
 };
 }

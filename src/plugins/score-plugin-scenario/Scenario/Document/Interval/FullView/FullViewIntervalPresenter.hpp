@@ -31,7 +31,10 @@ class Model;
 class MusicalGrid;
 class SlotView;
 class SlotHandle;
+class AddLayerZone;
+class EmptyPlace;
 class NodalIntervalView;
+class SnapLine;
 struct Timebars;
 class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
     : public IntervalPresenter
@@ -40,6 +43,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT FullViewIntervalPresenter final
 
 public:
   using view_type = FullViewIntervalView;
+  double topMargin() const noexcept;
 
   FullViewIntervalPresenter(
       ZoomRatio zoom, const IntervalModel& viewModel, const Process::Context& ctx,
@@ -51,6 +55,7 @@ public:
   void on_zoomRatioChanged(ZoomRatio val) override;
 
   Process::MagneticInfo magneticPosition(const QObject* obj, TimeVal t) const noexcept;
+  void showMagnetism(const QObject* obj, const Process::MagneticInfo& at);
 
   const std::vector<SlotPresenter>& getSlots() const { return m_slots; }
   double on_playPercentageChanged(double t);
@@ -75,6 +80,8 @@ public:
 
 private:
   void updateTimeBars();
+  void updateSharedHeight();
+  void pickProcessToAdd();
   void startSlotDrag(int slot, QPointF) const override;
   void stopSlotDrag() const override;
 
@@ -115,6 +122,7 @@ private:
   QRectF m_sceneRect{};
 
   Timebars* m_timebars{};
+  SnapLine* m_snapLine{};
 
   MusicalGrid* m_grid{};
   //! Parent interval providing the grid's time signatures; its changes redraw
@@ -128,5 +136,6 @@ private:
   void createSoloSlot();
   QPointer<const Process::ProcessModel> m_solo;
   double m_soloHeight{300.};
+  double m_heightToShare{};
 };
 }

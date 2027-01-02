@@ -9,15 +9,19 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/PresetTree.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/PresetTree.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
+#include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Application/Drops/PresetDrop.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Library/Snippets.hpp>
 
 #include <Dataflow/HostedNodes.hpp>
@@ -27,6 +31,7 @@
 #include <score/graphics/GraphicsItem.hpp>
 #include <score/graphics/RectItem.hpp>
 #include <score/graphics/TextItem.hpp>
+#include <score/graphics/ZoomItem.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -40,10 +45,16 @@
 
 #include <QApplication>
 #include <QGraphicsRectItem>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsSceneWheelEvent>
 #include <QGraphicsView>
 #include <QPointer>
 #include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::HostView)
@@ -308,6 +319,15 @@ void HostPresenter::viewportChanged()
   m_center = shownCenter();
 }
 
+void HostPresenter::placeZoomControls()
+{
+  QRectF shown = m_view->boundingRect();
+  if(auto v = getView(*m_view))
+    shown = m_view->mapRectFromScene(
+        v->mapToScene(v->viewport()->rect()).boundingRect());
+  m_zoomItem->keepIn(m_view->contentRect(), shown);
+}
+
 void HostPresenter::placeNodes()
 {
   if(!m_alone || canvasRect().isEmpty())
@@ -316,6 +336,17 @@ void HostPresenter::placeNodes()
     recenter();
   else
     placeContainer(m_center);
+}
+
+void HostPresenter::placeNodesLater()
+{
+  // Once a command that adds a child has placed the others
+  if(!std::exchange(m_placing, true))
+    QTimer::singleShot(0, this, [this] {
+      m_placing = false;
+      if(m_followNodes)
+        placeNodes();
+    });
 }
 
 void HostPresenter::setAlone()
@@ -436,6 +467,13 @@ void HostPresenter::layoutOwnPorts()
   placeNodes();
 }
 
+void HostPresenter::addChild(
+    const UuidKey<Process::ProcessModel>& key, const QString& data, QPointF pos,
+    const Process::Preset* preset)
+{
+  Scenario::addChildProcess(context().context, m_host, key, data, pos, preset);
+}
+
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {
   QPointF pos = dropPos;
@@ -526,6 +564,10 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
       m.commit();
       ctx.selectionStack.pushNewSelection({child});
     }
+  }
+  else if(const auto snippet = Scenario::draggedSnippet(mime); !snippet.isEmpty())
+  {
+    Scenario::dropSnippetInHost(ctx, m_host, pos, snippet);
   }
   else
   {

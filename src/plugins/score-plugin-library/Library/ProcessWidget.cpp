@@ -182,16 +182,19 @@ private:
         if(!desc.description.isEmpty())
           m_description.setText(desc.description);
 
+        // Those without any get them with what is put in them
+        const bool ins = desc.inlets && !desc.inlets->empty();
+        const bool outs = desc.outlets && !desc.outlets->empty();
         QString io;
-        if(desc.inlets)
+        if(ins)
         {
           io += QString::number(desc.inlets->size()) + tr(" input");
           if(desc.inlets->size() > 1)
             io += "s";
         }
-        if(desc.inlets && desc.outlets)
+        if(ins && outs)
           io += ", ";
-        if(desc.outlets)
+        if(outs)
         {
           io += QString::number(desc.outlets->size()) + tr(" output");
           if(desc.outlets->size() > 1)
