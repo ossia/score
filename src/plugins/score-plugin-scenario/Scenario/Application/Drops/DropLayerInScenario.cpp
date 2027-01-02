@@ -8,6 +8,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
+#include <Scenario/Library/Snippets.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
@@ -35,11 +36,10 @@ bool DropLayerInScenario::drop(
   }
   else if(mime.hasUrls())
   {
-    if(QFile f{mime.urls()[0].toLocalFile()};
-       QFileInfo{f}.suffix() == "layer" && f.open(QIODevice::ReadOnly))
+    if(const QFileInfo f{mime.urls()[0].toLocalFile()}; f.suffix() == "layer")
     {
-      filename = QFileInfo{f}.fileName();
-      json = readJson(f.readAll());
+      filename = f.fileName();
+      json = readContentFile(f.filePath(), pres.context().context);
     }
   }
   else

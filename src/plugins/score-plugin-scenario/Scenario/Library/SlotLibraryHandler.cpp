@@ -1,18 +1,26 @@
 #include <State/MessageListSerialization.hpp>
 
+#include <Process/PresetFiles.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Library/SlotLibraryHandler.hpp>
+#include <Scenario/Library/Snippets.hpp>
 
 #include <Library/FileSystemModel.hpp>
 #include <Library/PresetFile.hpp>
+#include <Library/PresetSaving.hpp>
 #include <Library/ProcessesItemModel.hpp>
 #include <Library/Snippet.hpp>
 #include <Library/ProcessWidget.hpp>
 
 #include <score/model/tree/TreeNodeSerialization.hpp>
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/tools/File.hpp>
+#include <score/tools/ProjectFiles.hpp>
+
+#include <core/document/Document.hpp>
+#include <core/presenter/DocumentManager.hpp>
 
 #include <QLabel>
 #include <QMimeData>
@@ -22,6 +30,20 @@
 
 namespace Scenario
 {
+
+//! `json`, which is the contents of `data`, with the files it uses
+static bool saveDropped(
+    const rapidjson::Document& json, const QByteArray& data, const QDir& folder,
+    const QString& name)
+{
+  Library::NewContent content{.json = data, .file = folder.absolutePath() + "/" + name};
+  if(const auto* doc = score::GUIAppContext().docManager.currentDocument())
+  {
+    content.files = copiedFiles(json, doc->context());
+    content.roots = score::pathRoots(doc->context());
+  }
+  return Library::saveDroppedContent(std::move(content));
+}
 
 bool SlotLibraryHandler::onDrop(
     const QMimeData& mime, int row, int column, const QDir& parent)
@@ -39,11 +61,8 @@ bool SlotLibraryHandler::onDrop(
   if(basename.isEmpty())
     basename = "Process";
 
-  const QString filename
-      = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".layer");
-
   json.RemoveMember("PID");
-  return Library::writePresetData(filename, jsonToByteArray(json));
+  return saveDropped(json, jsonToByteArray(json), parent, basename + ".layer");
 }
 
 QSet<QString> SlotLibraryHandler::acceptedMimeTypes() const noexcept
@@ -99,9 +118,8 @@ bool ScenarioLibraryHandler::onDrop(
       const auto& named = first_interval ? *first_interval : *first_state;
       auto basename = JsonValue{named["Metadata"]["ScriptingName"]}.toString();
 
-      QString filename
-          = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".scenario");
-      return Library::writePresetData(filename, mime.data(score::mime::scenariodata()));
+      return saveDropped(
+          obj, mime.data(score::mime::scenariodata()), parent, basename + ".scenario");
     }
   }
   else if(mime.hasFormat(score::mime::messagelist()))

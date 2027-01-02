@@ -7,6 +7,9 @@
 #include <score/tools/File.hpp>
 #include <score/tools/ProjectFiles.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <QDir>
 #include <QFile>
 
 namespace Process
@@ -54,6 +57,10 @@ Preset::fromJson(const ProcessFactoryList& procs, const QByteArray& obj) noexcep
     p.category = wr.obj["Category"].toString();
   if(doc.GetObject().HasMember("Description"))
     p.description = wr.obj["Description"].toString();
+  if(const auto it = doc.FindMember("Files"); it != doc.MemberEnd() && it->value.IsArray())
+    for(const auto& f : it->value.GetArray())
+      if(f.IsString())
+        p.files.push_back(JsonValue{f}.toString());
 
   return std::make_shared<Process::Preset>(std::move(p));
 }
@@ -68,9 +75,35 @@ Preset::fromFile(const ProcessFactoryList& procs, const QString& file) noexcept
   auto p = fromJson(procs, score::mapAsByteArray(f));
   if(!p)
     return {};
-  p->data = score::resolvePresetPaths(p->data, file);
   p->path = file;
+  p->resolvePaths();
   return p;
+}
+
+void Preset::resolvePaths() noexcept
+{
+  // Those on another drive than the preset are saved as absolute paths
+  ossia::remove_erase_if(files, [](const QString& f) { return !QDir::isAbsolutePath(f); });
+  data = score::resolvePresetPaths(data, path, &files);
+  // Absolute: compared with ProcessModel::effect
+  if(auto file = score::resolvePresetPath(key.effect, path))
+  {
+    key.effect = *file;
+    files.push_back(std::move(*file));
+  }
+}
+
+void Preset::enterProject(const score::PathRoots& roots) noexcept
+{
+  if(!files.isEmpty())
+    data = score::rewriteJsonStrings(
+        data, [&](const QString& s, std::string_view) -> std::optional<QString> {
+      if(!files.contains(s))
+        return {};
+      const QString path = score::relativizeFilePath(s, roots);
+      return score::isProjectRelativePath(path) ? std::optional{path} : std::nullopt;
+    });
+  files.clear();
 }
 
 QByteArray Preset::toJson() const noexcept
@@ -78,6 +111,21 @@ QByteArray Preset::toJson() const noexcept
   JSONReader ser;
   ser.readFrom(*this);
   return ser.toByteArray();
+}
+
+QByteArray Preset::toMimeData() const noexcept
+{
+  auto json = toJson();
+  if(!files.isEmpty())
+  {
+    JSONReader ser;
+    ser.stream.StartObject();
+    ser.obj["Files"] = files;
+    ser.stream.EndObject();
+    json.chop(1);
+    json += ',' + ser.toByteArray().mid(1);
+  }
+  return json;
 }
 
 }

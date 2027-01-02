@@ -8,6 +8,7 @@
 
 #include <Library/Snippet.hpp>
 #include <Library/PresetFile.hpp>
+#include <Library/PresetSaving.hpp>
 #include <Library/ItemModelFilterLineEdit.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/LibraryWidget.hpp>
@@ -781,21 +782,32 @@ bool PresetLibraryHandler::onDrop(
   const QString filename
       = score::addUniqueSuffix(parent.absolutePath() + "/" + basename + ".scp");
 
-  // Files next to the new preset file are stored relative to it, as for a
-  // preset saved from the presets panel. A process is dragged from the
-  // document being edited: its paths are relative to that one.
+  // Its files as for a preset saved from the presets panel. A process is dragged
+  // from the document being edited: its paths are relative to that one.
   if(processes)
   {
     if(auto p = Process::Preset::fromJson(*processes, data))
     {
-      auto* doc = score::GUIAppContext().docManager.currentDocument();
-      const auto roots = doc ? score::pathRoots(doc->context()) : score::pathRoots();
-      if(auto stored = score::relativizePresetPaths(p->data, filename, roots);
-         stored != p->data)
+      if(const auto* const proc = draggedProcess(mime))
       {
-        p->data = std::move(stored);
-        return writePresetData(filename, p->toJson());
+        const auto roots = score::pathRoots(score::IDocument::documentContext(*proc));
+        if(auto files = Process::presetFiles(*proc, roots); !files.empty())
+          return saveDroppedPreset(
+              {std::move(*p), parent.absolutePath(), std::move(files), roots},
+              [](const Process::Preset&) {});
       }
+      // Of the library: its files are named for its new folder, and a <PROJECT>:
+      // path is not of the document that is open
+      std::vector<Process::PresetFile> files;
+      for(const auto& file : std::as_const(p->files))
+        files.push_back({.path = file});
+      Process::PresetCopies copies;
+      QString error;
+      if(const auto stored = Process::storePresetFiles(
+             *p, filename, files, Process::PresetFileMode::Keep, score::pathRoots(),
+             copies, error);
+         stored && (!files.empty() || stored->data != p->data))
+        return writePresetData(filename, stored->toMimeData());
     }
   }
   return writePresetData(filename, data);
