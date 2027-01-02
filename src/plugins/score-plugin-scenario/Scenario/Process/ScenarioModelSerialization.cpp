@@ -32,6 +32,7 @@ void DataStreamReader::read(const Scenario::ProcessModel& scenario)
 {
   // Ports
   m_stream << *scenario.inlet << *scenario.outlet;
+  scenario.m_userPorts.write(*this);
 
   m_stream << scenario.m_startTimeSyncId;
   m_stream << scenario.m_startEventId;
@@ -92,6 +93,7 @@ void DataStreamWriter::write(Scenario::ProcessModel& scenario)
   // Ports
   scenario.inlet = Process::load_audio_inlet(*this, &scenario);
   scenario.outlet = Process::load_audio_outlet(*this, &scenario);
+  scenario.m_userPorts.load(*this);
 
   m_stream >> scenario.m_startTimeSyncId;
   m_stream >> scenario.m_startEventId;
@@ -163,6 +165,7 @@ void JSONReader::read(const Scenario::ProcessModel& scenario)
 {
   obj["Inlet"] = *scenario.inlet;
   obj["Outlet"] = *scenario.outlet;
+  scenario.m_userPorts.write(*this);
   obj["StartTimeNodeId"] = scenario.m_startTimeSyncId;
   obj["StartEventId"] = scenario.m_startEventId;
   obj["StartStateId"] = scenario.m_startStateId;
@@ -201,6 +204,8 @@ void JSONWriter::write(Scenario::ProcessModel& scenario)
     scenario.outlet = std::make_unique<Process::AudioOutlet>(
         "Audio Out", Id<Process::Port>(0), &scenario);
   }
+
+  scenario.m_userPorts.load(*this);
 
   if(auto groups = obj.tryGet("ExclusiveGroups"))
     scenario.m_exclusiveGroups = groups->toBool();

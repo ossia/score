@@ -54,6 +54,9 @@ public:
 
   const Id<Process::ProcessModel>& processId() const noexcept { return m_id; }
 
+  //! Until a node shows it.
+  static constexpr QSizeF unshownSize() noexcept { return {100., 100.}; }
+
 protected:
   void serializeImpl(DataStreamInput&) const override;
   void deserializeImpl(DataStreamOutput&) override;
@@ -216,14 +219,23 @@ private:
       m_newCables;
 };
 
+//! What a host that has a preset loaded has in time: see LoadHostPreset.
+class HostPresetContent final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), HostPresetContent, "Load a preset")
+};
+
 /**
  * @brief Loads on a host a preset whose children are not the ones it has.
  *
- * The children are replaced, with the cables the preset has between them and
- * to the host's own ports. The host's part of the preset (script, controls)
- * is loaded as LoadPresetWithCablesBackup does, its cables matched again on
- * its new ports. Undo gives back the children that were there, with every
- * cable they had, inside and to the rest of the document.
+ * At every level, a child that is the same in the preset is left alone, and
+ * goes on playing; one of the same kind with the same ports is edited; the
+ * others are removed and made. The same goes for what tracks, launchers and
+ * scenarios have, and for the cables inside the host. The host's part of the
+ * preset (script, controls) is loaded if it is not the same, as
+ * LoadPresetWithCablesBackup does, its cables matched again on its new ports.
+ * Undo gives back everything that was there, with every cable, inside and to
+ * the rest of the document.
  *
  * A preset that keeps the children (hostPresetKeepsChildren) does not need
  * this: see loadHostPresetChildren.
@@ -239,19 +251,72 @@ public:
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
+  using SavedProcesses = std::vector<std::pair<Id<Process::ProcessModel>, QByteArray>>;
+  //! Of a host, at any level
+  struct Children
+  {
+    Path<Process::ProcessModel> host;
+    SavedProcesses removed, added;
+    std::vector<Id<Process::ProcessModel>> before, after;
+  };
+  //! A port without its cables
+  struct PortState
+  {
+    int32_t id{};
+    QString name;
+    State::AddressAccessor address;
+    QByteArray data;
+    double gain{};
+    Process::pan_weight pan;
+    int32_t upmixMode{}, upmixChannels{};
+    //! Those of the gain and of the pan
+    std::vector<PortState> inner;
+    bool operator==(const PortState&) const noexcept = default;
+  };
+  struct ProcessState
+  {
+    QByteArray metadata;
+    QPointF position;
+    TimeVal startOffset, loopDuration;
+    int32_t nodeState{};
+    bool loops{}, scriptable{};
+    std::vector<PortState> inlets, outlets;
+    std::optional<Process::Preset> preset;
+  };
+  struct EditedProcess
+  {
+    Path<Process::ProcessModel> process;
+    ProcessState before, after;
+  };
+  struct EditedCable
+  {
+    Id<Process::Cable> id;
+    int32_t orderBefore{}, orderAfter{};
+    bool enabledBefore{}, enabledAfter{};
+  };
+
 protected:
   void serializeImpl(DataStreamInput&) const override;
   void deserializeImpl(DataStreamOutput&) override;
 
 private:
+  struct Plan;
+  void setCables(const score::DocumentContext& ctx, bool after) const;
+
   Path<Process::ProcessModel> m_path;
   //! The host's own part of both presets: without children.
   Process::Preset m_old, m_new;
   Process::SavedName m_oldName;
   SavedBuses m_buses;
-  QByteArray m_oldChildren, m_newChildren;
+  bool m_ownChanges{};
+  //! Hosts before those they have
+  std::vector<Children> m_children;
+  std::vector<EditedProcess> m_edited;
+  std::vector<EditedCable> m_editedCables;
+  HostPresetContent m_content;
   std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
-  //! On the host's own ports, to the rest of the document.
+  //! Of what goes away or changes. On the host's own ports, to the rest of the
+  //! document.
   Dataflow::SerializedCables m_oldOwnCables;
   //! Between the host's own ports and its children.
   Dataflow::SerializedCables m_oldInnerCables;

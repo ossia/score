@@ -92,6 +92,7 @@
 #include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <optional>
 
@@ -2100,6 +2101,46 @@ Process::ProcessModel& addChild(
   score::test::submit(doc, cmd);
   return const_cast<Process::ProcessModel&>(host).asHost()->childProcesses().at(id);
 }
+}
+
+TEST_CASE(
+    "A preset has the order of the cables, and which are off",
+    "[integration][nodal][preset][undo]")
+{
+  const bool nested = GENERATE(false, true);
+  CAPTURE(nested);
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto& doc = *score::test::new_document(ctx);
+    auto& root = *score::test::add_process(doc, nodal_key, {});
+    auto& graph = nested ? addChild(doc, root, root.concreteKey()) : root;
+    auto& a = addChild(doc, graph, float_key);
+    auto& b = addChild(doc, graph, float_key);
+    auto& c = addChild(doc, graph, float_key);
+    auto& first = score::test::connect(doc, *a.outlets()[0], *c.inlets()[0]);
+    auto& second = score::test::connect(doc, *b.outlets()[0], *c.inlets()[0]);
+    first.setOrder(-2);
+    second.setOrder(-1);
+    second.setEnabled(false);
+    const auto preset = root.savePreset();
+
+    first.setOrder(-1);
+    first.setEnabled(false);
+    second.setOrder(-2);
+    second.setEnabled(true);
+    const QPointer<Process::Cable> kept = &first;
+    const auto as_preset = [&](int preset_order) {
+      CHECK(first.order() == preset_order);
+      CHECK(second.order() == -3 - preset_order);
+      CHECK(first.enabled() == (preset_order == -2));
+      CHECK(second.enabled() == (preset_order == -1));
+    };
+    score::test::check_undo(doc, [&] { score::test::load_preset(doc, root, preset); });
+    REQUIRE(kept);
+    as_preset(-2);
+    doc.commandStack().undo();
+    REQUIRE(kept);
+    as_preset(-1);
+  });
 }
 
 TEST_CASE("A preset with a scenario in it replaces it", "[integration][nodal][preset][undo]")

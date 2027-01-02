@@ -1,4 +1,6 @@
 #pragma once
+#include <Process/Execution/GraphicsForwarding.hpp>
+
 #include <Gfx/GfxContext.hpp>
 #include <Gfx/GfxExecNode.hpp>
 
@@ -9,11 +11,15 @@
 
 namespace Gfx
 {
-class SCORE_PLUGIN_GFX_EXPORT DocumentPlugin final : public score::DocumentPlugin
+class SCORE_PLUGIN_GFX_EXPORT DocumentPlugin final
+    : public score::DocumentPlugin
+    , public Execution::GraphicsForwarding
 {
 public:
   DocumentPlugin(const score::DocumentContext& doc, QObject* parent);
   ~DocumentPlugin() override;
+
+  ossia::nodes::graphics_forward& graphicsForward() noexcept override { return exec; }
 
   GfxContext context;
   GfxExecutionAction exec{context};

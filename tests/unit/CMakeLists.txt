@@ -1048,6 +1048,31 @@ score_add_test(test_unit_scenario_launch
   SOURCES ScenarioLaunchTest.cpp
   PLUGINS score_lib_process)
 
+
+# --- what several cables bring to an inlet, and what leaves an interval -------
+score_add_test(test_unit_forward_node
+  SOURCES ForwardNodeAllocTest.cpp
+          "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/ForwardNodeTest.cpp"
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_forward_node PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- what feeds an inlet, in the engine -------------------------------------
+score_add_test(test_unit_inlet_sources
+  SOURCES "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/Dataflow/InletSourcesTest.cpp"
+          InletSourcesAllocTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_inlet_sources PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
+# --- a bypassed node gives its input, without a jump nor an allocation ------
+score_add_test(test_unit_node_bypass
+  SOURCES NodeBypassTest.cpp
+  PLUGINS score_lib_process)
+target_include_directories(test_unit_node_bypass PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests"
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/libossia/tests/catch")
+
 # --- loops and jumps through graphal intervals ------------------------------
 score_add_test(test_unit_scenario_graphal_loop
   SOURCES ScenarioGraphalLoopTest.cpp
@@ -2344,6 +2369,12 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
 
+    # What leaves nested intervals, and the ports of Nodal processes.
+    score_add_test(test_unit_forwarding_exec
+      SOURCES ForwardingExecTest.cpp
+      APP
+      PLUGINS score_plugin_nodal score_plugin_midi score_plugin_avnd score_plugin_fx score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+
     # A document closed while it plays: its processes' MIDI inlets are
     # unregistered before the device explorer destroys the MIDI device.
     score_add_test(test_unit_execution_close_while_playing
@@ -2390,6 +2421,15 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     APP
     PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_avnd_cv_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+
+  # The ports a processor says go through when it is bypassed.
+  score_add_test(test_unit_avnd_bypass
+    SOURCES AvndBypassTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_bypass PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
 

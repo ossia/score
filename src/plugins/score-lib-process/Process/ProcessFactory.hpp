@@ -45,6 +45,8 @@ public:
   virtual QString prettyName() const noexcept = 0;
   virtual QString category() const noexcept = 0;
   virtual ProcessFlags flags() const noexcept = 0;
+  //! Whether what it makes hosts other processes (ProcessModel::asHost)
+  virtual bool makesHosts() const noexcept { return false; }
   virtual Descriptor descriptor(QString) const noexcept = 0;
   virtual Descriptor descriptor(const Process::ProcessModel&) const noexcept;
 

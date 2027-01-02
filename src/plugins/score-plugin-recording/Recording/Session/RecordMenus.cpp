@@ -12,6 +12,8 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Process/ScenarioPresenter.hpp>
+#include <Scenario/Process/ScenarioView.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -25,6 +27,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QWidgetAction>
+#include <algorithm>
 #include <memory>
 #include <cmath>
 #include <score/model/Skin.hpp>
@@ -42,6 +45,7 @@
 #include <QEnterEvent>
 #include <QStyleOptionToolButton>
 #include <QStylePainter>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
 namespace Recording

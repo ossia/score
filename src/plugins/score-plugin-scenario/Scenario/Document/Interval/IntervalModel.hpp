@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Dataflow/PictureStack.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Instantiations.hpp>
 #include <Process/Process.hpp>
@@ -47,6 +48,7 @@ class TempoProcess;
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalModel final
     : public score::Entity<IntervalModel>
+    , public Process::PictureStack
     , public Nano::Observer
 {
   W_OBJECT(IntervalModel)
@@ -61,6 +63,8 @@ public:
 
   /** Properties of the class **/
   score::EntityMap<Process::ProcessModel, true> processes;
+  //! The processes added last are above.
+  std::optional<int64_t> pictureRank(const QObject& object) const noexcept override;
 
   Selectable selection{this};
   ModelConsistency consistency{nullptr};
@@ -484,6 +488,12 @@ QPointF freeProcessPositionBelow(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
 
+//! In a column from the top left of the processes of `model`, under them: what
+//! is made there without being asked where, one under the other.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionInColumn(
+    const Scenario::IntervalModel& model, QSizeF size) noexcept;
+
 //! The position closest to `desired` where a node of that size does not
 //! overlap any process of `model`, whichever side of them it is on: what a
 //! drop at `desired` gets when something is already there.
@@ -492,11 +502,13 @@ QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore = nullptr) noexcept;
 
-//! The same for several nodes that are placed together
+//! The same for several nodes that are placed together. `title`: what is above
+//! each node, and not covered either.
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF freeProcessPositionNear(
     const Scenario::IntervalModel& model, QPointF desired, QSizeF size,
-    std::span<const Process::ProcessModel* const> ignore) noexcept;
+    std::span<const Process::ProcessModel* const> ignore,
+    double title = 0.) noexcept;
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPosition(const Scenario::IntervalModel& model) noexcept;
@@ -522,6 +534,16 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPositionBefore(
     const Scenario::IntervalModel& model, const Process::ProcessModel& next,
     const Process::ProcessModel* created = nullptr) noexcept;
+
+//! The same for a node of a known size, which is not made yet
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionAfter(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& previous,
+    QSizeF size) noexcept;
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionBefore(
+    const Scenario::IntervalModel& model, const Process::ProcessModel& next,
+    QSizeF size) noexcept;
 
 struct ParentTimeInfo
 {

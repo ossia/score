@@ -4268,7 +4268,7 @@ void RenderedRawRasterPipelineNode::update(
         {
           if(port->type == Types::Buffer && !port->edges.empty())
           {
-            auto bv = renderer.bufferForInput(*port->edges.front());
+            auto bv = renderer.bufferForInput(*port);
             // Count AND STRIDE, exactly as CustomMesh::init() and its reload
             // path compute them. Setting the buffer and the flag without them
             // is not a degradation, it is an abort:
@@ -4726,15 +4726,7 @@ RenderedRawRasterPipelineNode::portTexture(RenderList& renderer, int sampler_idx
       QRhiTexture* tex = nullptr;
       if((p->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
       {
-        for(auto* edge : p->edges)
-        {
-          auto it = edge->source->node->renderedNodes.find(&renderer);
-          if(it != edge->source->node->renderedNodes.end())
-          {
-            tex = it->second->textureForOutput(*edge->source);
-            break;
-          }
-        }
+        tex = renderer.grabbedTexture(*p);
       }
       else
       {

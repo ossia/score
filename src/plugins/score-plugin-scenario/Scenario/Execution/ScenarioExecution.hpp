@@ -70,6 +70,13 @@ public:
   void playIntervalAtDate(IntervalModel* arg_1, const TimeVal& arg_2)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playIntervalAtDate, arg_1, arg_2)
 
+  //! Same, once the interval gets to the next point of its musical grid, if it plays:
+  //! a rate, as for the launches. 0: at once. Less than the last argument after such a
+  //! point, in seconds, it is as if it had been asked in time.
+  void jumpInInterval(
+      IntervalModel* arg_1, const TimeVal& arg_2, double arg_3, double arg_4)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, jumpInInterval, arg_1, arg_2, arg_3, arg_4)
+
   void transport(const TimeVal& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, transport, arg_1)
 

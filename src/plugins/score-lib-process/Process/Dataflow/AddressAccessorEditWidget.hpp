@@ -45,6 +45,9 @@ public:
 
   QString addressString() const;
 
+  //! What to type here: with it, an empty field is not shown as an error
+  void setPlaceholderText(const QString& text);
+
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent*) override;
 

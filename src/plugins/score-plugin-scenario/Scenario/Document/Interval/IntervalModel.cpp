@@ -1286,6 +1286,20 @@ QPointF freeProcessPositionBelow(
   return rect.topLeft();
 }
 
+QPointF newProcessPositionInColumn(const IntervalModel& model, QSizeF size) noexcept
+{
+  QPointF anchor{};
+  bool first = true;
+  for(const Process::ProcessModel& p : model.processes)
+  {
+    const auto pos = p.position();
+    anchor = std::exchange(first, false)
+                 ? pos
+                 : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
+  }
+  return freeProcessPositionBelow(model, anchor, size, nullptr);
+}
+
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
     const Process::ProcessModel* ignore) noexcept
@@ -1295,9 +1309,10 @@ QPointF freeProcessPositionNear(
 
 QPointF freeProcessPositionNear(
     const IntervalModel& model, QPointF desired, QSizeF size,
-    std::span<const Process::ProcessModel* const> ignore) noexcept
+    std::span<const Process::ProcessModel* const> ignore, double title) noexcept
 {
-  if(!firstOverlappingProcess(model, QRectF{desired, size}, ignore))
+  if(!firstOverlappingProcess(
+         model, QRectF{desired, size}.adjusted(0., -title, 0., title), ignore))
     return desired;
 
   // The closest free position has each coordinate either the desired one or
@@ -1313,7 +1328,7 @@ QPointF freeProcessPositionNear(
   {
     if(ossia::contains(ignore, &proc))
       continue;
-    const QRectF r{proc.position(), nodeFootprint(proc)};
+    const QRectF r{proc.position(), occupiedBy(proc)};
     nodes.push_back(r);
     // Right and below first: at equal distance, where nodes went so far
     xs.push_back(r.right() + nodeHorizontalMargin);
@@ -1359,7 +1374,7 @@ QPointF freeProcessPositionNear(
     covered.clear();
     for(const QRectF& r : nodes)
       if(col.value < r.right() && col.value + size.width() > r.left())
-        covered.emplace_back(r.top() - size.height(), r.bottom());
+        covered.emplace_back(r.top() - title - size.height(), r.bottom() + title);
     std::ranges::sort(covered);
     // Without overlaps: a top is in one range at most
     std::size_t last = 0;
@@ -1428,8 +1443,10 @@ QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noe
   return newProcessPositionNear(model, center);
 }
 
-QPointF newProcessPositionAfter(
-    const IntervalModel& model, const Process::ProcessModel& previous,
+namespace
+{
+QPointF positionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous, QSizeF size,
     const Process::ProcessModel* created) noexcept
 {
   // Anchored to the node it is chained after, and never pushed further right
@@ -1439,19 +1456,50 @@ QPointF newProcessPositionAfter(
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
-  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
   return freeProcessPositionBelow(model, desired, size, created);
+}
+}
+
+QPointF newProcessPositionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    const Process::ProcessModel* created) noexcept
+{
+  return positionAfter(
+      model, previous, created ? nodeFootprint(*created) : minimumNodeFootprint, created);
+}
+
+QPointF newProcessPositionAfter(
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    QSizeF size) noexcept
+{
+  return positionAfter(model, previous, size, nullptr);
+}
+
+namespace
+{
+QPointF positionBefore(
+    const IntervalModel& model, const Process::ProcessModel& next, QSizeF size,
+    const Process::ProcessModel* created) noexcept
+{
+  // See positionAfter: the X belongs to the node it is chained to.
+  const QPointF desired{
+      next.position().x() - size.width() - nodeHorizontalMargin, next.position().y()};
+  return freeProcessPositionBelow(model, desired, size, created);
+}
 }
 
 QPointF newProcessPositionBefore(
     const IntervalModel& model, const Process::ProcessModel& next,
     const Process::ProcessModel* created) noexcept
 {
-  // See newProcessPositionAfter: the X belongs to the node it is chained to.
-  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
-  const QPointF desired{
-      next.position().x() - size.width() - nodeHorizontalMargin, next.position().y()};
-  return freeProcessPositionBelow(model, desired, size, created);
+  return positionBefore(
+      model, next, created ? nodeFootprint(*created) : minimumNodeFootprint, created);
+}
+
+QPointF newProcessPositionBefore(
+    const IntervalModel& model, const Process::ProcessModel& next, QSizeF size) noexcept
+{
+  return positionBefore(model, next, size, nullptr);
 }
 
 // TODO refactor by grepping for _cast.*IntervalModel
@@ -1491,4 +1539,12 @@ std::optional<TimeVal> dateInParent(
   return date;
 }
 
+std::optional<int64_t> IntervalModel::pictureRank(const QObject& object) const noexcept
+{
+  const auto it
+      = ossia::find_if(processes, [&](const auto& p) { return &p == &object; });
+  if(it == processes.end())
+    return std::nullopt;
+  return std::distance(processes.begin(), it);
+}
 }

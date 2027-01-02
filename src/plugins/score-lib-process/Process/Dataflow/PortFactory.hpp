@@ -114,6 +114,12 @@ public:
       Inspector::Layout& lay, QObject* context);
 
   virtual PortItemLayout defaultLayout() const noexcept;
+
+  //! For the types of ports made in a plug-in: null when this one is not what
+  //! is asked for. See Process::makePort.
+  virtual Process::Port* makePort(
+      bool input, Process::PortType type, const QString& name, Id<Process::Port> id,
+      QObject* parent);
 };
 
 class SCORE_LIB_PROCESS_EXPORT PortFactoryList final

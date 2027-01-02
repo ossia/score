@@ -234,10 +234,12 @@ struct Port
  */
 struct SCORE_PLUGIN_GFX_EXPORT Edge
 {
-  //! The sink port keeps its edges ordered by source (node id, output index),
-  //! sources in the transparent QUEUE last: several cables into one input are
-  //! drawn, and composited, in that order.
-  Edge(Port* source, Port* sink, Process::CableType t);
+  //! The sink port keeps its edges by increasing \p order; those of equal order
+  //! by source (node id, output index), sources in the transparent QUEUE last.
+  //! Several cables into one input are drawn, and composited, in that order.
+  Edge(Port* source, Port* sink, Process::CableType t, int32_t order = 0);
+
+  void setOrder(int32_t order);
 
   ~Edge()
   {
@@ -253,23 +255,21 @@ struct SCORE_PLUGIN_GFX_EXPORT Edge
   Port* source{};
   Port* sink{};
   Process::CableType type{};
+  int32_t order{};
 
-  //! Bumped whenever an edge is created or destroyed: lets per-frame code
+  //! Bumped whenever an edge is created, moved or destroyed: lets per-frame code
   //! cache what it derives from the graph's connectivity.
   static inline std::atomic<uint64_t> generation{0};
+
+private:
+  void insertInSink();
 };
 
 //! Whether an input cabled to `output` samples the producer's own texture
 //! (GrabsFromSource: a STATIC image, a cubemap, a volume) instead of having it
 //! drawn into a render target. Producers that only draw into their consumers'
 //! targets publish a texture of their own for those.
-inline bool outputGrabbedBySink(const Port& output) noexcept
-{
-  for(const Edge* e : output.edges)
-    if(e && e->sink && (e->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
-      return true;
-  return false;
-}
+SCORE_PLUGIN_GFX_EXPORT bool outputGrabbedBySink(const Port& output) noexcept;
 
 /**
  * @brief Useful abstraction for storing a graphics pipeline and associated resource bindings.

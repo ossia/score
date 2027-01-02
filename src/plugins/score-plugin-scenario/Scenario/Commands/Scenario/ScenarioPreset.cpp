@@ -152,14 +152,7 @@ void replace(
     const score::DocumentContext& ctx)
 {
   scenario.replacingContent(true);
-  const auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
-  Dataflow::SerializedCables cables;
-  cables.reserve(from.cables.size());
-  for(const auto& c : from.cables)
-    if(doc.cables.find(c.first) != doc.cables.end())
-      cables.push_back(c);
-  Dataflow::removeCables(cables, ctx);
-  cables.clear();
+  Dataflow::removeCables(Dataflow::existingCables(from.cables, ctx), ctx);
 
   auto timeSyncs = loadAll(to.timeSyncs, &scenario);
   auto events = loadAll(to.events, &scenario);
@@ -264,6 +257,7 @@ void replace(
   for(auto& cmt : loadAll(to.comments, &scenario))
     scenario.comments.add(cmt.release());
 
+  Dataflow::SerializedCables cables;
   cables.reserve(to.cables.size());
   for(const auto& c : to.cables)
     if(Dataflow::isValidCable(c.second, ctx))
@@ -409,7 +403,10 @@ ReplaceScenarioContent::ReplaceScenarioContent(
       continue;
     std::size_t i = 0;
     const auto it = ossia::find_if(placed, [&](const auto& p) {
-      return !kept[i++] && p.second == cable;
+      const auto& o = p.second;
+      return !kept[i++] && o.source == cable.source && o.sink == cable.sink
+             && o.type == cable.type && o.order == cable.order
+             && o.enabled == cable.enabled;
     });
     if(it != placed.end())
       kept[i - 1] = true;
@@ -471,7 +468,7 @@ static bool isEmpty(const ProcessModel& scenario)
 
 score::Command* loadScenarioPreset(
     const ProcessModel& scenario, Process::Preset preset, ScenarioPresetContent content,
-    const score::DocumentContext&)
+    const score::DocumentContext& ctx)
 {
   const Process::ProcessModel& process = scenario;
   preset.enterProject(score::pathRoots(score::IDocument::documentContext(scenario)));
@@ -481,6 +478,15 @@ score::Command* loadScenarioPreset(
   auto res = std::make_unique<LoadScenarioPreset>();
   if(isEmpty(scenario))
     content = ScenarioPresetContent::Replace;
+
+  if(content != ScenarioPresetContent::Add || scenario.forwardedPorts().empty())
+  {
+    preset.data = ProcessModel::portsOfPreset(json);
+    if(scenario.presetChangesPorts(preset))
+      res->addCommand(new LoadPresetWithCablesBackup{scenario, std::move(preset), ctx});
+    else if(preset.data != ProcessModel::portsOfPreset(readJson(process.savePreset().data)))
+      res->addCommand(new LoadPreset{scenario, std::move(preset), ctx});
+  }
 
   if(content == ScenarioPresetContent::Replace)
     res->addCommand(new ReplaceScenarioContent{scenario, json});

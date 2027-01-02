@@ -577,7 +577,8 @@ void ScenarioDocumentPresenter::fitTimeRange(TimeVal start, TimeVal end)
     c.duration.setGuiDuration(end);
 
   const auto minZoom = minZoomRatio();
-  const ZoomRatio zoom = std::max(double((end - start).impl) / viewWidth, minZoom);
+  const ZoomRatio zoom
+      = std::max({double((end - start).impl) / viewWidth, minZoom, m_zoomRatio});
 
   // Inverse of computeZoom() and of the position on_minimapChanged() takes
   const double dur = c.duration.guiDuration().impl;
@@ -1381,6 +1382,35 @@ ScenarioDocumentPresenter::scenarioUnderMouse() const
     return {&pres->model(), pres->toScenarioPoint(view->mapFromScene(gv.mapToScene(at)))};
   }
   return {};
+}
+
+//! The port of the input or output node of a chain.
+static const Process::Port* endOfChain(const Process::ProcessModel& proc)
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(proc.parent()));
+  if(!host || host->chainedSignals().empty())
+    return nullptr;
+  const auto find = [&](const auto& ports) -> const Process::Port* {
+    const Process::Port* first{};
+    for(auto port : ports)
+      if(auto inner = host->innerPort(*port); inner && inner->parent() == &proc)
+      {
+        if(!inner->cables().empty())
+          return inner;
+        if(!first)
+          first = inner;
+      }
+    return first;
+  };
+  if(auto p = find(host->hostProcess().inlets()))
+    return p;
+  return find(host->hostProcess().outlets());
+}
+
+static bool inChain(const Process::ProcessModel& proc)
+{
+  const auto host = Process::asHost(static_cast<const QObject*>(proc.parent()));
+  return host && !host->chainedSignals().empty();
 }
 
 void ScenarioDocumentPresenter::pickProcessToAdd()

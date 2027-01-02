@@ -11,6 +11,10 @@
 
 #include <utility>
 
+namespace Scenario::Command
+{
+class Macro;
+}
 namespace Dataflow
 {
 class SCORE_PLUGIN_SCENARIO_EXPORT CreateCable final : public score::Command
@@ -132,6 +136,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 void moveCableEndpoints(
     const score::DocumentContext& ctx, std::span<Process::Cable* const> cables,
     const Process::Port& newPort);
+
+//! The same, as a part of something else. False when none could.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool moveCableEndpoints(
+    Scenario::Command::Macro& m, const score::DocumentContext& ctx,
+    std::span<Process::Cable* const> cables, const Process::Port& newPort);
 
 //! Removes those of the cables the document has, as a single undoable step.
 SCORE_PLUGIN_SCENARIO_EXPORT

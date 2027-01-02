@@ -7,14 +7,26 @@ score_common_setup()
 set(HDRS
     Nodal/Executor.hpp
     Nodal/Metadata.hpp
+    Nodal/Mix.hpp
+    Nodal/Ports.hpp
+    Nodal/PortsBlock.hpp
+    Nodal/PortsItem.hpp
+    Nodal/PortsUpdate.hpp
+    Nodal/Propagation.hpp
     Nodal/Process.hpp
+    Nodal/SavedEnum.hpp
     Nodal/Layer.hpp
 
     score_plugin_nodal.hpp
 )
 set(SRCS
     Nodal/Executor.cpp
+    Nodal/Mix.cpp
+    Nodal/Ports.cpp
+    Nodal/PortsBlock.cpp
+    Nodal/PortsItem.cpp
     Nodal/Process.cpp
+    Nodal/Propagation.cpp
 
     score_plugin_nodal.cpp
 )

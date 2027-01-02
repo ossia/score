@@ -4,6 +4,7 @@
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
+#include <Process/NodeStateButton.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 

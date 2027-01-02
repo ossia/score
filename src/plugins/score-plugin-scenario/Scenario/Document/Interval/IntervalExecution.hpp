@@ -30,6 +30,10 @@ namespace ossia
 {
 class scenario;
 class time_interval;
+namespace nodes
+{
+struct graphics_opacity;
+}
 }
 namespace Scenario
 {
@@ -40,6 +44,7 @@ namespace Execution
 {
 class IntervalComponentBase;
 class IntervalComponent;
+class IntervalScenes;
 }
 
 namespace score
@@ -71,6 +76,13 @@ struct interval_duration_data
   double speed;
 };
 
+//! Whether what is in this object, whatever the depth, is started again while it
+//! plays: see ProcessComponent::setRestartable.
+SCORE_PLUGIN_SCENARIO_EXPORT bool isRestartable(const QObject& object);
+//! The room its nodes need, with the loops of the processes around: see
+//! ProcessComponent::reserveRequests. Zero when nothing particular was asked.
+SCORE_PLUGIN_SCENARIO_EXPORT std::size_t requestsRoom(const QObject& object);
+
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponentBase
     : public Scenario::GenericIntervalComponent<const Context>
 {
@@ -85,6 +97,7 @@ public:
   IntervalComponentBase(
       Scenario::IntervalModel& score_cst, const std::shared_ptr<ossia::scenario>& scenar,
       const Context& ctx, QObject* parent);
+  ~IntervalComponentBase();
   IntervalComponentBase() = delete;
   IntervalComponentBase(const IntervalComponentBase&) = delete;
   IntervalComponentBase(IntervalComponentBase&&) = delete;
@@ -102,6 +115,26 @@ public:
   void pause();
   void resume();
   void stop();
+
+  //! For an interval that will be started again while it plays, with all that
+  //! it holds, from this date of it. To be called before onSetup().
+  void setRestartable(ossia::time_value from = {}) noexcept
+  {
+    m_restartable = true;
+    m_restartsFrom = from;
+  }
+  bool restartable() const noexcept { return m_restartable; }
+
+  //! See ProcessComponent::reserveRequests. Can come before onSetup().
+  void reserveRequests(std::size_t count);
+  std::size_t requestsRoom() const noexcept { return m_requestsRoom; }
+
+  //! See ProcessComponent::aboutToSeek.
+  void aboutToSeek(ossia::time_value date);
+  [[nodiscard]] bool isLoaded(ossia::time_value date) const;
+
+  //! It is about to be given a fade: the textures that leave it follow it too.
+  void prepareFade();
 
   void executionStarted();
   void executionStopped();
@@ -125,6 +158,7 @@ public:
   const Context& context() const { return system(); }
 
 protected:
+  void setOpacity(std::shared_ptr<ossia::nodes::graphics_opacity> opacity);
   void on_processAdded(Process::ProcessModel& score_proc);
   void
   recomputePropagate(const Process::ProcessModel& process, const Process::Port& port);
@@ -132,6 +166,10 @@ protected:
   std::shared_ptr<ossia::time_interval> m_ossia_interval;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
+  std::shared_ptr<ossia::nodes::graphics_opacity> m_opacity;
+  ossia::time_value m_restartsFrom{};
+  std::size_t m_requestsRoom{};
+  bool m_restartable{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT IntervalComponent final
@@ -168,6 +206,9 @@ public:
       std::shared_ptr<IntervalComponent>,
       std::shared_ptr<ossia::time_interval> ossia_cst, interval_duration_data dur,
       bool executionRoot = false);
+
+  //! The textures and geometries of its processes are stacked in their order.
+  void processesReordered();
 
 public:
   void slot_callback(bool running, ossia::time_value date);

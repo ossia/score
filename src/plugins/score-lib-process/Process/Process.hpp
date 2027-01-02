@@ -58,6 +58,14 @@ enum class FoldMode : int8_t
   Unfolded
 };
 
+//! What a process does while it plays.
+enum class NodeState : int8_t
+{
+  On,       //!< It runs
+  Bypassed, //!< It does not run: its input comes out unchanged
+  Muted     //!< It does not run and gives nothing
+};
+
 class Port;
 class Inlet;
 class ControlInlet;
@@ -71,10 +79,19 @@ class ProcessModelFactory;
 class LayerFactory;
 class ProcessModel;
 class ProcessHost;
+class UserPorts;
 class LayerFactory;
 class ExternalFileMap;
 struct Inlets;
 struct Outlets;
+
+//! The ports of the same type between which a bypassed process passes its input.
+struct BypassPorts
+{
+  const Inlet* inlet{};
+  const Outlet* outlet{};
+  friend bool operator==(const BypassPorts&, const BypassPorts&) = default;
+};
 
 /**
  * @brief The Process class
@@ -175,8 +192,14 @@ public:
 
   //! Non-null when this process owns child processes (see ProcessHost).
   virtual ProcessHost* asHost() noexcept { return nullptr; }
+  //! Not null if the user can give ports to the process.
+  virtual UserPorts* userPorts() noexcept { return nullptr; }
   //! Made and removed by what it is in, not by the user.
   virtual bool madeByParent() const noexcept { return false; }
+  const UserPorts* userPorts() const noexcept
+  {
+    return const_cast<ProcessModel*>(this)->userPorts();
+  }
   const ProcessHost* asHost() const noexcept
   {
     return const_cast<ProcessModel*>(this)->asHost();
@@ -212,6 +235,10 @@ public:
    */
   virtual void mapExternalFiles(Process::ExternalFileMap& map);
 
+  //! What an input whose value is an index lets choose now, for those which do
+  //! not list it themselves
+  virtual std::vector<std::pair<QString, ossia::value>>
+  namedValues(const Process::ControlInlet& inlet) const;
   /** For a process carrying the ExternalSourceRefreshable flag: whether the
    * source it was copied from holds something else than what the document
    * does. The answer must be cheap -- callers may ask on every repaint -- so
@@ -247,13 +274,38 @@ public:
   PROPERTY(
       bool, scriptable W_READ scriptable W_WRITE setScriptable W_NOTIFY scriptableChanged)
 
+  //! Whether the process runs, passes its input or gives nothing. Its own
+  //! state: what contains it has its own, which is not reflected here.
+  NodeState nodeState() const noexcept { return m_nodeState; }
+  void setNodeState(NodeState s);
+  void nodeStateChanged(NodeState s)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, nodeStateChanged, s)
+  PROPERTY(
+      NodeState,
+      nodeState W_READ nodeState W_WRITE setNodeState W_NOTIFY nodeStateChanged)
+
   //! A muted process does not run: its node is left out of the graph
   //! (ossia::time_process::mute). Alternative takes of a recording are
   //! separate processes of which only one is unmuted.
-  bool muted() const noexcept { return m_muted; }
+  bool muted() const noexcept { return m_nodeState == NodeState::Muted; }
+  //! Setting one of muted and bypassed clears the other.
   void setMuted(bool b);
   void mutedChanged(bool b) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, mutedChanged, b)
   PROPERTY(bool, muted W_READ muted W_WRITE setMuted W_NOTIFY mutedChanged)
+
+  //! A bypassed process does not run: what enters it comes out unchanged, see
+  //! bypassPorts() (ossia::time_process::bypass).
+  bool bypassed() const noexcept { return m_nodeState == NodeState::Bypassed; }
+  void setBypassed(bool b);
+  void bypassedChanged(bool b) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, bypassedChanged, b)
+  PROPERTY(bool, bypassed W_READ bypassed W_WRITE setBypassed W_NOTIFY bypassedChanged)
+
+  //! Where the input goes through while bypassed: by default from the first
+  //! inlet that is not a control to the first outlet, when they are of the same
+  //! type. None: the process gives nothing while bypassed.
+  virtual std::optional<BypassPorts> bypassPorts() const noexcept;
+  //! The other ways through, of other types than the first one: none by default.
+  virtual std::vector<BypassPorts> otherBypassPorts() const;
 
   // Clip duration things
   bool loops() const noexcept { return m_loops; }
@@ -386,6 +438,7 @@ private:
   bool m_scriptable{};
   bool m_executing{};
   FoldMode m_foldMode{FoldMode::Auto};
+  NodeState m_nodeState{NodeState::On};
 };
 
 SCORE_LIB_PROCESS_EXPORT
@@ -405,6 +458,7 @@ W_REGISTER_ARGTYPE(OptionalId<Process::ProcessModel>)
 Q_DECLARE_METATYPE(Process::ProcessModel*)
 Q_DECLARE_METATYPE(const Process::ProcessModel*)
 W_REGISTER_ARGTYPE(Process::FoldMode)
+W_REGISTER_ARGTYPE(Process::NodeState)
 W_REGISTER_ARGTYPE(Process::ProcessModel*)
 W_REGISTER_ARGTYPE(const Process::ProcessModel*)
 W_REGISTER_ARGTYPE(QPointer<const Process::ProcessModel>)

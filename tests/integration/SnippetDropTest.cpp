@@ -261,6 +261,7 @@ struct CableTarget
       CHECK(in->cables().front().try_find(doc.context()) == cable);
       CHECK(cable->source().try_find(doc.context()) == out);
       CHECK(cable->sink().try_find(doc.context()) == in);
+      CHECK(cable->enabled());
       CHECK(cable->type() == type);
       return cable->id();
     };

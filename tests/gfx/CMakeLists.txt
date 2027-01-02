@@ -1377,6 +1377,10 @@ score_add_gfx_process_test(drop_empty_nodelist GfxDropEmptyNodelistAbort.cpp)
 # GfxContext through GfxExecutionAction, observed via SCORE_GFX_TRACE.
 score_add_gfx_process_test(edge_consume_latch GfxEdgeConsumeLatch.cpp)
 
+
+# A bypassed node: its sources go straight to its sinks, and it keeps its state.
+score_add_gfx_process_test(bypass GfxBypass.cpp)
+
 # The messages of the execution reach a node in tick order, also when a
 # parallel execution sends them from several threads.
 score_add_gfx_process_test(messages_tick_order GfxMessagesTickOrder.cpp)

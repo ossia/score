@@ -16,6 +16,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Execution/ForwardedPorts.hpp>
 #include <Scenario/Execution/ProcessHostExecution.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
 #include <Scenario/ExecutionChecker/CSPCoherencyCheckerInterface.hpp>
@@ -87,11 +88,36 @@ ScenarioComponentBase::ScenarioComponentBase(
   connect(
       this, &ScenarioComponentBase::sig_eventCallback, this,
       &ScenarioComponentBase::eventCallback, Qt::QueuedConnection);
+  connect(&element, &Scenario::ProcessModel::replacingContent, this, [this](bool b) {
+    if(m_replacing = b; b)
+      m_replaced.clear();
+    else
+      playReplaced();
+  });
 }
 
 ScenarioComponentBase::~ScenarioComponentBase()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+}
+
+void ScenarioComponentBase::reserveRequests(std::size_t count)
+{
+  ProcessComponent::reserveRequests(count);
+  for(const auto& [id, comp] : m_ossia_intervals)
+    comp->reserveRequests(count);
+}
+
+void ScenarioComponentBase::aboutToSeek(ossia::time_value date)
+{
+  date = contentDate(date);
+  for(const auto& [id, comp] : m_ossia_intervals)
+  {
+    const auto& itv = comp->scoreInterval();
+    const auto start = m_ctx.time(itv.date());
+    if(start <= date && date <= start + m_ctx.time(itv.duration.defaultDuration()))
+      comp->aboutToSeek(date - start);
+  }
 }
 
 void ScenarioComponentBase::playIntervalFrom(
@@ -107,6 +133,7 @@ void ScenarioComponentBase::playIntervalFrom(
   if(!proc || !ossia_c)
     return;
 
+  comp->second->aboutToSeek(m_ctx.time(t));
   in_exec([proc, ossia_c, time = m_ctx.time(t), rate, late, host = hostChildren()] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     if(host && !host->start())
@@ -118,6 +145,81 @@ void ScenarioComponentBase::playIntervalFrom(
     else if(host || proc->running())
       proc->request_start_interval(*ossia_c, rate, time);
   });
+  if(rate > 0.)
+    followRequests(itv.id());
+}
+
+void ScenarioComponentBase::playReplaced()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto proc = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
+  const auto replaced = std::exchange(m_replaced, {});
+  if(!proc)
+    return;
+
+  // Where the scenario was last seen
+  std::optional<TimeVal> seen;
+  for(const auto& [id, itv] : m_executingIntervals)
+    if(m_ossia_intervals.contains(id) && !itv->graphal())
+      seen = itv->date() + itv->duration.defaultDuration() * itv->duration.playPercentage();
+
+  for(const auto& id : replaced)
+  {
+    const auto comp = m_ossia_intervals.find(id);
+    const auto model = process().intervals.find(id);
+    if(comp == m_ossia_intervals.end() || model == process().intervals.end()
+       || !comp->second->OSSIAInterval())
+      continue;
+    const auto& itv = *model;
+    if(seen && *seen > itv.date())
+      comp->second->aboutToSeek(m_ctx.time(*seen - itv.date()));
+
+    auto& place = m_places[id];
+    if(!place)
+      place = std::make_shared<Place>();
+    const auto& sync = Scenario::startTimeSync(itv, process());
+    const auto& event = Scenario::startEvent(itv, process());
+    const bool waits = sync.active() || event.condition() != State::Expression{};
+    in_exec([proc, itv = comp->second->OSSIAInterval(), place, waits,
+             graphal = itv.graphal(), start = m_ctx.time(itv.date())] {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      const auto now = proc->last_date();
+      if(!proc->running() || now.infinite())
+        return;
+      if(place->seen <= now)
+      {
+        place->date += now - place->seen;
+        place->seen = now;
+      }
+      else
+      {
+        *place = {.seen = now};
+        if(graphal)
+          return;
+        const auto& event = itv->get_start_event();
+        const bool happened = uint8_t(event.get_status())
+                              & uint8_t(ossia::time_event::status::HAPPENED);
+        if(!happened
+           && (waits || event.get_status() != ossia::time_event::status::NONE
+               || ossia::any_of(event.previous_time_intervals(), [](const auto& i) {
+                    return i->running();
+                  })))
+          return;
+        // The others after this event say when it happened
+        const auto& next = event.next_time_intervals();
+        const auto other = ossia::find_if(next, [](const auto& i) { return i->running(); });
+        place->date
+            = other != next.end() ? (*other)->get_date() : now - start;
+        place->playing = place->date > ossia::time_value{};
+      }
+      if(!place->playing)
+        return;
+      if(const auto max = itv->get_max_duration(); !max.infinite() && place->date >= max)
+        place->playing = false;
+      else
+        proc->request_start_interval(*itv, 0., place->date);
+    });
+  }
 }
 
 void ScenarioComponentBase::playInterval(
@@ -134,6 +236,8 @@ void ScenarioComponentBase::playInterval(
 
     const ossia::musical_sync quantRate = Scenario::launchQuantization(itv);
 
+    if(from != TimeVal::zero())
+      c->aboutToSeek(m_ctx.time(from));
     in_exec([proc, ossia_c, rate = quantRate, from = m_ctx.time(from),
              host = hostChildren()] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -194,6 +298,20 @@ void ScenarioComponentBase::launchInterval(
 
   const double q = opt.quantization >= 0. ? opt.quantization
                                          : Scenario::launchQuantization(itv);
+  auto lands = m_ctx.time(opt.from);
+  // Where that one was last seen: it goes on until the launch, which is soon.
+  if(const auto length = m_ctx.time(itv.duration.defaultDuration());
+     opt.legatoFrom && length > ossia::time_value{})
+  {
+    const auto& from = opt.legatoFrom->duration;
+    lands.impl
+        = int64_t(from.playPercentage() * m_ctx.time(from.defaultDuration()).impl)
+          % length.impl;
+  }
+  if(lands != ossia::time_value{})
+    comp->second->aboutToSeek(lands);
+  if(opt.fade > TimeVal::zero())
+    comp->second->prepareFade();
   in_exec([proc, itv = comp->second->OSSIAInterval(), legato, after, q,
            at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
            from = m_ctx.time(opt.from), host = hostChildren(), fade = m_ctx.time(opt.fade)] {
@@ -227,6 +345,8 @@ void ScenarioComponentBase::stopInterval(
   const auto mode = opt.mode == StopMode::Finish    ? ossia::interval_stop_mode::finish
                     : opt.mode == StopMode::LoopEnd ? ossia::interval_stop_mode::loop_end
                                                     : ossia::interval_stop_mode::stop;
+  if(opt.fade > TimeVal::zero())
+    comp->second->prepareFade();
   in_exec([proc, itv = comp->second->OSSIAInterval(), q, mode,
            at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
            fade = m_ctx.time(opt.fade)] {
@@ -342,6 +462,8 @@ void ScenarioComponent::lazy_init()
       m_checker->computeDisplacement(m_pastTn, m_properties);
     }
   }
+
+  new ForwardedPorts{process(), process().forwardedPorts(), node, ctx, this};
 
   // Exclusive wins over exclusive groups when both are set.
   const auto mode = [this] {
@@ -509,10 +631,33 @@ ScenarioComponentBase::removing(const Scenario::IntervalModel& e, IntervalCompon
     if(end_ev_it != m_ossia_timeevents.end())
       end_ev = end_ev_it->second->OSSIAEvent();
 
-    m_ctx.executionQueue.enqueue([proc, cstr = c.OSSIAInterval(), start_ev, end_ev] {
+    std::shared_ptr<Place> place;
+    if(m_replacing)
+    {
+      auto& p = m_places[e.id()];
+      if(!p)
+        p = std::make_shared<Place>();
+      place = p;
+    }
+    else
+    {
+      m_places.erase(e.id());
+    }
+
+    m_ctx.executionQueue.enqueue(
+        [proc, cstr = c.OSSIAInterval(), start_ev, end_ev, place = std::move(place)] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       if(cstr)
       {
+        // One that was only asked to start keeps the date it was asked at.
+        if(place)
+        {
+          if(cstr->running())
+            *place = {cstr->get_date(), proc->last_date(), true};
+          else if(!proc->start_pending(*cstr))
+            *place = {.seen = proc->last_date()};
+        }
+
         if(start_ev)
         {
           auto& next = start_ev->next_time_intervals();
@@ -649,6 +794,8 @@ ScenarioComponentBase::make<IntervalComponent, Scenario::IntervalModel>(
   std::shared_ptr<IntervalComponent> elt
       = std::make_shared<IntervalComponent>(cst, proc, m_ctx, this);
   m_ossia_intervals.insert({cst.id(), elt});
+  if(m_replacing)
+    m_replaced.push_back(cst.id());
 
   // Find the elements related to this interval.
   auto& te = m_ossia_timeevents;
@@ -670,7 +817,8 @@ ScenarioComponentBase::make<IntervalComponent, Scenario::IntervalModel>(
   elt->onSetup(elt, ossia_cst, dur);
 
   const bool prop = cst.graphal() ? false : cst.outlet->propagate();
-  in_exec([g = system().execGraph, proc, ossia_sev, ossia_eev, ossia_cst, prop] {
+  in_exec([g = system().execGraph, proc, ossia_sev, ossia_eev, ossia_cst, prop,
+           order = stackingOrder(cst)] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     if(auto sev = ossia_sev->OSSIAEvent())
       sev->next_time_intervals().push_back(ossia_cst);
@@ -679,13 +827,11 @@ ScenarioComponentBase::make<IntervalComponent, Scenario::IntervalModel>(
 
     proc->add_time_interval(ossia_cst);
 
+    auto node = std::static_pointer_cast<ossia::nodes::forward_node>(ossia_cst->node);
+    auto parent = std::static_pointer_cast<ossia::nodes::forward_node>(proc->node);
+    ossia::nodes::set_forward_parent(*g, node, parent, order);
     if(prop)
-    {
-      auto cable = g->allocate_edge(
-          ossia::immediate_glutton_connection{}, ossia_cst->node->root_outputs()[0],
-          proc->node->root_inputs()[0], ossia_cst->node, proc->node);
-      g->connect(cable);
-    }
+      ossia::nodes::connect_forward(*g, node, node->audio_out, parent);
   });
   return elt.get();
 }
@@ -703,7 +849,115 @@ StateComponent* ScenarioComponentBase::make<StateComponent, Scenario::StateModel
 
   m_ossia_states.insert({st.id(), elt});
 
+  connect(
+      &st, &Scenario::StateModel::eventChanged, this,
+      [this, &st](const Id<Scenario::EventModel>&, const Id<Scenario::EventModel>& to) {
+    moveState(st, to);
+  });
+
   return elt.get();
+}
+
+namespace
+{
+//! Made and freed off the audio thread
+struct StateMove
+{
+  std::shared_ptr<ossia::scenario> scenario;
+  std::shared_ptr<ossia::time_event> from, to;
+  std::vector<std::shared_ptr<ossia::time_process>> processes;
+  std::shared_ptr<ossia::time_interval> previous, next;
+  std::optional<ossia::time_event::storage> storage;
+
+  //! Returns true if the previous interval was playing towards an event that
+  //! has already happened: it stops
+  bool operator()()
+  {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(storage)
+      to->exchange_storage(*storage);
+
+    for(auto& proc : processes)
+    {
+      from->remove_time_process(proc.get());
+      to->add_time_process(std::move(proc));
+    }
+    if(next)
+      next->set_start_event(*to);
+    if(!previous)
+      return false;
+
+    previous->set_end_event(*to);
+    const auto happened = [](const ossia::time_event& ev) {
+      return (ev.get_status() & ossia::time_event::status::HAPPENED) != 0;
+    };
+    if(!previous->running() || !happened(*to) || happened(*from))
+      return false;
+    scenario->request_stop_interval(*previous, 0.);
+    return true;
+  }
+};
+}
+
+void ScenarioComponentBase::moveState(
+    const Scenario::StateModel& st, const Id<Scenario::EventModel>& to)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  const auto state_it = m_ossia_states.find(st.id());
+  const auto event_it = m_ossia_timeevents.find(to);
+  if(state_it == m_ossia_states.end() || event_it == m_ossia_timeevents.end())
+    return;
+
+  auto& state = *state_it->second;
+  auto& event = *event_it->second;
+  if(!state.OSSIAEvent() || !event.OSSIAEvent()
+     || state.OSSIAEvent() == event.OSSIAEvent())
+    return;
+
+  const auto interval = [this](const OptionalId<Scenario::IntervalModel>& id) {
+    if(id)
+      if(auto it = m_ossia_intervals.find(*id); it != m_ossia_intervals.end())
+        return it->second->OSSIAInterval();
+    return std::shared_ptr<ossia::time_interval>{};
+  };
+
+  auto move = std::make_unique<StateMove>(StateMove{
+      .scenario = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process),
+      .from = state.OSSIAEvent(),
+      .to = event.OSSIAEvent(),
+      .processes = state.timeProcesses(),
+      .previous = interval(st.previousInterval()),
+      .next = interval(st.nextInterval()),
+      .storage = {}});
+
+  // With the state that moves, whether the event lists it already or not
+  std::size_t processes = move->processes.size();
+  std::size_t intervals = 1;
+  if(const auto* model = event.scoreEvent())
+  {
+    intervals += model->states().size();
+    for(const auto& id : model->states())
+      if(auto it = process().states.find(id); it != process().states.end())
+        processes += 1 + it->stateProcesses.size();
+  }
+  move->storage = event.storageFor(processes, intervals);
+  state.setOSSIAEvent(move->to);
+
+  std::weak_ptr<ScenarioComponentBase> self
+      = std::dynamic_pointer_cast<ScenarioComponentBase>(shared_from_this());
+  in_exec([move = std::move(move), gcq = weak_gc, edq = weak_edit, self,
+           previous = st.previousInterval()]() mutable {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if((*move)())
+      if(auto q = edq.lock())
+        q->enqueue([self, id = *previous] {
+          OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+          if(auto sc = self.lock())
+            sc->stopIntervalExecution(id);
+        });
+    if(auto q = gcq.lock())
+      q->enqueue(gc(std::move(move)));
+  });
 }
 
 template <>

@@ -9,6 +9,7 @@
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralProcessDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
+#include <Scenario/Document/ScenarioDocument/RevealedPlace.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Palette/Tools/PlayToolState.hpp>
 
@@ -54,6 +55,7 @@ class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
 class NodeCanvas;
+struct PlaceAbove;
 class TimeRulerPresenter;
 
 using CentralDisplay = ossia::slow_variant<
@@ -148,6 +150,13 @@ public:
   void recenter();
 
   void setAutoScroll(bool);
+
+  //! Goes to where these are, if a part of them is out of sight: in the timeline, zoomed out
+  //! and scrolled no more than it takes, never zoomed in. No box is opened: what a folded one
+  //! hides, or what is past its end, is shown by the box. The interval that is shown is only
+  //! left for one around it that has them all. View state: no command.
+  //! `centred`: in the middle, if the start is not in sight.
+  void reveal(std::vector<RevealedPlace> places, bool centred = false);
 
 public:
   void pressed(QPointF arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, pressed, arg_1)
@@ -252,6 +261,10 @@ private:
   void fitDroppedBoxes();
   //! Shows [start, end] of the displayed interval across the view
   void fitTimeRange(TimeVal start, TimeVal end);
+  //! The same, with no change of the zoom that is not needed
+  void showTimeRange(TimeVal start, TimeVal end);
+  void showPlaces(std::span<const PlaceAbove> places, bool centred);
+  bool showsAsNodes(std::span<const RevealedPlace> places) const;
 
   TimeVal timeRulerClickTime(QPointF scenePos) const noexcept;
 

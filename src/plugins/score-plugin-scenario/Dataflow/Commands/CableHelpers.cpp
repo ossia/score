@@ -1,9 +1,9 @@
 #include "CableHelpers.hpp"
 
-#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
-
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -59,34 +59,53 @@ getCablesInChildObjects(QObjectList objs, const score::DocumentContext& ctx)
 
   return cables;
 }
+
+//! Where a port lists a cable, or -1
+static int indexOnPort(const Process::Port& port, int32_t id)
+{
+  const auto& cables = port.cables();
+  const auto it = ossia::find_if(cables, [id](const Path<Process::Cable>& path) {
+    const auto& vec = path.unsafePath().vec();
+    return !vec.empty() && vec.back().id() == id;
+  });
+  return it != cables.end() ? int(it - cables.begin()) : -1;
+}
+
+static Process::CableData
+savedAt(const Process::Cable& cable, int place, const score::DocumentContext& ctx)
+{
+  auto data = cable.toCableData();
+  data.place.document = place;
+  if(auto source = cable.source().try_find(ctx))
+    data.place.source = indexOnPort(*source, cable.id().val());
+  if(auto sink = cable.sink().try_find(ctx))
+    data.place.sink = indexOnPort(*sink, cable.id().val());
+  return data;
+}
+
+Process::CableData
+saveCable(const Process::Cable& cable, const score::DocumentContext& ctx)
+{
+  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  return savedAt(cable, doc.cables.map().position(cable.id()), ctx);
+}
+
 SerializedCables saveCables(QObjectList objs, const score::DocumentContext& ctx)
 {
+  const auto found = getCablesInChildObjects(objs, ctx);
   SerializedCables cables;
+  if(found.empty())
+    return cables;
 
-  ossia::ptr_set<Process::Port*> ports;
-  for(auto obj : objs)
+  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  cables.reserve(found.size());
+  int place = 0;
+  for(auto& cable : doc.cables)
   {
-    if(auto p = qobject_cast<Process::Port*>(obj))
-      ports.insert(p);
-    for(auto p : obj->findChildren<Process::Port*>())
-      ports.insert(p);
+    if(ossia::contains(found, &cable))
+      cables.emplace_back(cable.id(), savedAt(cable, place, ctx));
+    place++;
   }
-
-  cables.reserve(0.05 * ports.size()); // totally empiric
-  for(auto p : ports)
-  {
-    for(auto& cbl : p->cables())
-    {
-      Process::Cable& c = cbl.find(ctx);
-      auto it
-          = ossia::find_if(cables, [&c](auto& pair) { return pair.first == c.id(); });
-      if(it == cables.end())
-      {
-        cables.push_back({c.id(), c.toCableData()});
-      }
-    }
-  }
-
   return cables;
 }
 
@@ -199,99 +218,79 @@ void detachInvalidCable(
     snk->removeCable(path);
 }
 
+SerializedCables
+existingCables(const SerializedCables& cables, const score::DocumentContext& ctx)
+{
+  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+  SerializedCables ret;
+  ret.reserve(cables.size());
+  for(auto& c : cables)
+    if(doc.cables.find(c.first) != doc.cables.end())
+      ret.push_back(c);
+  return ret;
+}
+
 ossia::small_vector<Process::Cable*, 4>
-restoreCables(const SerializedCables& cables, const score::DocumentContext& ctx)
+restoreCablesQuietly(const SerializedCables& cables, const score::DocumentContext& ctx)
 {
   ossia::small_vector<Process::Cable*, 4> ret;
   Scenario::ScenarioDocumentModel& doc
       = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
 
-  for(const auto& [id, data] : cables)
+  // Each place counts the cables before it; those without one go last.
+  std::vector<const SerializedCables::value_type*> sorted;
+  sorted.reserve(cables.size());
+  for(const auto& c : cables)
+    sorted.push_back(&c);
+  std::ranges::stable_sort(
+      sorted, {}, [](auto* c) { return uint32_t(c->second.place.document); });
+
+  std::vector<std::pair<Process::Cable*, const Process::CablePlace*>> added;
+  added.reserve(cables.size());
+  for(const auto* cable : sorted)
   {
+    const auto& [id, data] = *cable;
     if(!isValidCable(data, ctx))
     {
       detachInvalidCable(id, data, ctx);
       continue;
     }
-    if(doc.cables.find(id) == doc.cables.end())
-    {
-      auto c = new Process::Cable{id, data, &doc};
-      doc.cables.add(c);
-      c->source().find(ctx).addCable(*c);
-      c->sink().find(ctx).addCable(*c);
-      ret.push_back(c);
-    }
-    else
+    if(doc.cables.find(id) != doc.cables.end())
     {
       qDebug() << "Warning: trying to add existing cable " << id;
+      continue;
     }
+
+    auto c = new Process::Cable{id, data, &doc};
+    doc.cables.add_quiet(c);
+    doc.cables.unsafe_map().setPosition(id, data.place.document);
+    ret.push_back(c);
+    added.push_back({c, &data.place});
   }
+
+  // The places on a port need not be in the order of the document.
+  const auto addTo = [&](auto portOf, int32_t Process::CablePlace::* place) {
+    std::ranges::stable_sort(
+        added, {}, [&](const auto& c) { return uint32_t(c.second->*place); });
+    for(const auto& [cable, places] : added)
+      if(auto& port = portOf(*cable); indexOnPort(port, cable->id().val()) < 0)
+        port.addCable(*cable, places->*place);
+  };
+  addTo([&](auto& c) -> Process::Port& {
+    return c.sink().find(ctx);
+  }, &Process::CablePlace::sink);
+  addTo([&](auto& c) -> Process::Port& {
+    return c.source().find(ctx);
+  }, &Process::CablePlace::source);
   return ret;
 }
 
-std::vector<Id<Process::Cable>> cableOrder(const score::DocumentContext& ctx)
+ossia::small_vector<Process::Cable*, 4>
+restoreCables(const SerializedCables& cables, const score::DocumentContext& ctx)
 {
-  const auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
-  std::vector<Id<Process::Cable>> order;
-  order.reserve(doc.cables.size());
-  for(const auto& cable : doc.cables)
-    order.push_back(cable.id());
-  return order;
-}
-
-void restoreCablesInOrder(
-    const SerializedCables& cables, std::span<const Id<Process::Cable>> order,
-    const score::DocumentContext& ctx)
-{
-  ossia::hash_map<Id<Process::Cable>, std::size_t> ranks;
-  ranks.reserve(order.size());
-  for(const auto& id : order)
-    ranks.emplace(id, ranks.size());
-  const auto rank = [&](const Id<Process::Cable>& id) {
-    const auto it = ranks.find(id);
-    return it != ranks.end() ? it->second : order.size();
-  };
-
-  auto sorted = cables;
-  std::ranges::stable_sort(sorted, {}, [&](const auto& c) { return rank(c.first); });
-  (void)restoreCables(sorted, ctx);
-
-  auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
-  auto all = doc.cables.map().as_vec();
-  std::ranges::stable_sort(all, {}, [&](const auto* c) { return rank(c->id()); });
-
-  auto& map = doc.cables.unsafe_map();
-  map.clear();
-  for(auto* cable : all)
-    map.insert(cable);
-}
-
-static bool portListsCable(const Process::Port& port, int32_t id)
-{
-  for(auto& cbl : port.cables())
-  {
-    auto& vec = cbl.unsafePath().vec();
-    if(!vec.empty() && vec.back().id() == id)
-      return true;
-  }
-  return false;
-}
-
-static bool portHasCable(const Process::Port& port, const Process::Cable& c)
-{
-  return portListsCable(port, c.id().val());
-}
-
-void reattachCablesToPorts(
-    std::span<Process::Cable*> cbl, const score::DocumentContext& ctx)
-{
-  for(auto* cable : cbl)
-  {
-    if(auto src = cable->source().try_find(ctx); src && !portHasCable(*src, *cable))
-      src->addCable(*cable);
-    if(auto snk = cable->sink().try_find(ctx); snk && !portHasCable(*snk, *cable))
-      snk->addCable(*cable);
-  }
+  auto ret = restoreCablesQuietly(cables, ctx);
+  notifyAddedCables(ret, ctx);
+  return ret;
 }
 
 void notifyAddedCables(std::span<Process::Cable*> cbl, const score::DocumentContext& ctx)
@@ -304,35 +303,6 @@ void notifyAddedCables(std::span<Process::Cable*> cbl, const score::DocumentCont
     doc.cables.mutable_added(*cable);
     doc.cables.added(*cable);
   }
-}
-
-ossia::small_vector<Process::Cable*, 4> restoreCablesWithoutTouchingPorts(
-    const SerializedCables& cables, const score::DocumentContext& ctx)
-{
-  ossia::small_vector<Process::Cable*, 4> ret;
-  Scenario::ScenarioDocumentModel& doc
-      = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
-
-  for(const auto& [id, data] : cables)
-  {
-    if(!isValidCable(data, ctx))
-    {
-      detachInvalidCable(id, data, ctx);
-      continue;
-    }
-    if(doc.cables.find(id) == doc.cables.end())
-    {
-      auto c = new Process::Cable{id, data, &doc};
-      doc.cables.add_quiet(c);
-      ret.push_back(c);
-    }
-    else
-    {
-      qDebug() << "Warning: trying to add existing cable " << id;
-    }
-  }
-
-  return ret;
 }
 
 // TODO keep a single way of doing
@@ -363,6 +333,42 @@ void unstripCables(const ObjectPath& p, SerializedCables& cables)
   }
 }
 
+//! Those of the process, then those that it does not show for now
+template <typename Ports>
+static Ports allPorts(const Process::ProcessModel& process, const Ports& shown)
+{
+  Ports res = shown;
+  for(auto port :
+      process.findChildren<typename Ports::value_type>(Qt::FindDirectChildrenOnly))
+    if(!ossia::contains(shown, port))
+      res.push_back(port);
+  return res;
+}
+
+void restorePorts(
+    const std::vector<SavedPort>& inlets, const std::vector<SavedPort>& outlets,
+    Process::ProcessModel& process)
+{
+  const auto restore = [&](const std::vector<SavedPort>& saved, const auto& shown) {
+    const auto all = allPorts(process, shown);
+    for(std::size_t i = 0; i < saved.size(); i++)
+    {
+      auto it = ossia::find_if(
+          all, [&](const auto* p) { return p->id().val() == saved[i].id; });
+      // A script may have made it again with another id
+      if(it == all.end() && ossia::valid_index(i, shown))
+        it = all.begin() + i;
+      if(it != all.end() && (*it)->type() == saved[i].type)
+        (*it)->loadData(saved[i].data);
+      else
+        qWarning() << "The port" << saved[i].name << "of" << process.prettyName()
+                   << "did not come back";
+    }
+  };
+  restore(inlets, process.inlets());
+  restore(outlets, process.outlets());
+}
+
 SerializedCables retargetCablesToPorts(
     const SerializedCables& cables, Process::ProcessModel& process,
     const score::DocumentContext& ctx)
@@ -370,17 +376,16 @@ SerializedCables retargetCablesToPorts(
   auto& doc = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
   const ObjectPath processPath = score::IDocument::path(process).unsafePath();
 
-  auto inlets = process.inlets();
-  const auto& outlets = process.outlets();
+  auto inlets = allPorts(process, process.inlets());
+  const auto outlets = allPorts(process, process.outlets());
   // The gain and the pan of an audio outlet
   for(const auto* outlet : outlets)
     for(auto inlet : outlet->findChildren<Process::Inlet*>())
       inlets.push_back(inlet);
   const auto holder = [](const auto& ports, int32_t id) -> Process::Port* {
-    for(auto* p : ports)
-      if(portListsCable(*p, id))
-        return p;
-    return nullptr;
+    const auto it
+        = ossia::find_if(ports, [&](auto* p) { return indexOnPort(*p, id) >= 0; });
+    return it != ports.end() ? *it : nullptr;
   };
 
   SerializedCables ret;
@@ -478,10 +483,7 @@ ossia::small_vector<Process::Cable*, 4> reloadPortsInNewProcess(
 
   // The saved cables name the old ports; a port rebuilt with another id
   // holds them now.
-  auto ret = restoreCablesWithoutTouchingPorts(
-      retargetCablesToPorts(oldCables, process, ctx), ctx);
-  reattachCablesToPorts(ret, ctx);
-  return ret;
+  return restoreCablesQuietly(retargetCablesToPorts(oldCables, process, ctx), ctx);
 }
 
 QStringList reloadPortsInNewProcess(

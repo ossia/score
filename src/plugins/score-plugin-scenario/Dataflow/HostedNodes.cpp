@@ -84,15 +84,19 @@ void HostedNodes::on_created(Process::ProcessModel& n)
       = [this](const Process::ProcessModel& proc, const Process::Cable& cbl) {
     return Scenario::canInsertProcessInCable(m_context, proc, cbl);
   };
-  connect(
-      item, &Process::NodeItem::dropReceived, this,
-      [this, item](const QPointF&, const QMimeData& mime) {
-    auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(
-        m_context.document);
-    auto drop = new Scenario::DropOnNode{*item, doc, m_context};
-    drop->drop(mime);
-    drop->deleteLater();
-  });
+  // On the inputs or the outputs of the host, it is dropped in the host.
+  if(Process::ownedByHost(n))
+    item->setAcceptDrops(false);
+  else
+    connect(
+        item, &Process::NodeItem::dropReceived, this,
+        [this, item](const QPointF&, const QMimeData& mime) {
+      auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(
+          m_context.document);
+      auto drop = new Scenario::DropOnNode{*item, doc, m_context};
+      drop->drop(mime);
+      drop->deleteLater();
+    });
   connect(item, &Process::NodeItem::geometryChanged, this, [this] {
     if(onGeometryChanged)
       onGeometryChanged();

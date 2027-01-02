@@ -1,7 +1,9 @@
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -11,6 +13,8 @@
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flat_set.hpp>
+
+#include <vector>
 namespace Dataflow
 {
 
@@ -119,7 +123,7 @@ void onCreateCable(
           {
             for(const auto& cablePath : outlet->cables())
             {
-              if(auto cable = cablePath.try_find(ctx))
+              if(auto cable = cablePath.try_find(ctx); cable && cable->enabled())
               {
                 if(auto nextInlet = cable->sink().try_find(ctx))
                 {
@@ -351,11 +355,8 @@ RemoveCable::RemoveCable(
     const Scenario::ScenarioDocumentModel& dp, const Process::Cable& c)
     : m_model{dp}
     , m_cable{c.id()}
+    , m_data{saveCable(c, dp.context())}
 {
-  m_data.type = c.type();
-  m_data.source = c.source();
-  m_data.sink = c.sink();
-
   auto& source = c.source().find(dp.context());
   if(source.type() == Process::PortType::Audio)
   {
@@ -365,19 +366,13 @@ RemoveCable::RemoveCable(
 
 void RemoveCable::undo(const score::DocumentContext& ctx) const
 {
-  auto& model = m_model.find(ctx);
-  auto cable = new Process::Cable{m_cable, m_data, &model};
-  model.cables.add(cable);
-  auto source = cable->source().try_find(ctx);
-  auto sink = cable->sink().try_find(ctx);
-  SCORE_ASSERT(source);
-  SCORE_ASSERT(sink);
-  source->addCable(*cable);
-  sink->addCable(*cable);
+  if(restoreCables({{m_cable, m_data}}, ctx).empty())
+    return;
 
   if(m_previousPropagate)
   {
-    static_cast<Process::AudioOutlet&>(*source).setPropagate(*m_previousPropagate);
+    static_cast<Process::AudioOutlet&>(m_data.source.find(ctx))
+        .setPropagate(*m_previousPropagate);
   }
 }
 

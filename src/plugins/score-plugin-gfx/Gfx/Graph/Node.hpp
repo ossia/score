@@ -160,6 +160,9 @@ public:
    */
   std::vector<std::shared_ptr<PreviewTap>> previewTaps;
 
+  //! How many ticks there were when the execution last ran it, 0: never
+  uint64_t ranAt{};
+
   /**
    * @brief Render target info
    * 
@@ -242,6 +245,10 @@ public:
   //! port, applied last by resolveRenderTargetSpecs: an ISF input whose JSON
   //! declares a MIPMAP_MODE gets a mip chain (shader board U37).
   virtual void adjustRenderTargetSpecs(int32_t port, RenderTargetSpecs& spec) const noexcept;
+
+  //! Whether an input that samples the producer's texture gets, through this node,
+  //! the one of what is cabled to it
+  virtual bool outputsGrabbed() const noexcept { return false; }
 
   /**
    * @brief What the first texture input asks to be rendered into.

@@ -543,3 +543,51 @@ TEST_CASE("A new label is a new title for an automation", "[integration][metadat
     }
   });
 }
+
+TEST_CASE("What replaces a node has its cables as they were", "[integration][drop][node][cable]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& interval = base_interval(*doc);
+    const auto add = [&] {
+      auto p = score::test::add_process(
+          *doc, QStringLiteral("f5678806-c431-45c5-ae3a-fae5183380fb"), {});
+      REQUIRE(p);
+      return p;
+    };
+    auto source = add(), old = add();
+    auto& sm = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate());
+    Id<Process::Cable> id;
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      auto& cable = m.createCable(
+          sm, *source->outlets()[0], *old->inlets()[0],
+          Process::CableType::ImmediateGlutton);
+      cable.setEnabled(false);
+      cable.setOrder(-3);
+      m.commit();
+    }
+    old->inlets()[0]->setAddress(*State::parseAddressAccessor("audio:/in/main"));
+    old->inlets()[0]->setAddressUse(Process::AddressUse::Off);
+
+    DropFixture fx{*doc, interval};
+    Scenario::Command::Macro m{
+        new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+    auto& created = *m.createProcess(
+        interval, old->concreteKey(), QString{}, QPointF{});
+    QPointer<Process::NodeItem> item = fx.nodeFor(*old);
+    Scenario::DropOnNode dropper{*item, sm, fx.pctx};
+    REQUIRE(dropper.prepare());
+    dropper.linkNewProcess(&created, m);
+    REQUIRE(created.inlets()[0]->cables().size() == 1);
+    const auto& cable = created.inlets()[0]->cables()[0].find(doc->context());
+    CHECK(!cable.enabled());
+    CHECK(cable.order() == -3);
+    CHECK(created.inlets()[0]->address() == old->inlets()[0]->address());
+    CHECK(created.inlets()[0]->addressUse() == Process::AddressUse::Off);
+    delete item.data();
+    m.commit();
+  });
+}

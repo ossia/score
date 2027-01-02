@@ -34,6 +34,7 @@
 #include <avnd/concepts/gfx.hpp>
 #include <avnd/concepts/ui.hpp>
 #include <avnd/introspection/messages.hpp>
+#include <avnd/wrappers/bypass.hpp>
 #include <avnd/wrappers/bus_host_process_adapter.hpp>
 
 #include <score_plugin_engine.hpp>
@@ -263,6 +264,47 @@ public:
               map.control(*ctrl, score::FileKind::Unknown, Process::FileUsage::Output);
       });
     }
+  }
+
+  std::optional<Process::BypassPorts> bypassPorts() const noexcept override
+  {
+    static constexpr auto bypass = avnd::get_bypass<Info>();
+    if constexpr(bypass.kind == avnd::bypass_kind::unspecified)
+    {
+      return Process::ProcessModel::bypassPorts();
+    }
+    else
+    {
+      for(const auto& route : bypass.routes)
+        if(const auto ports = bypassPortsOf(route))
+          return ports;
+      return std::nullopt;
+    }
+  }
+
+  std::vector<Process::BypassPorts> otherBypassPorts() const override
+  {
+    static constexpr auto bypass = avnd::get_bypass<Info>();
+    std::vector<Process::BypassPorts> res;
+    if constexpr(bypass.routes.size() > 1)
+    {
+      const auto first = bypassPorts();
+      res.reserve(bypass.routes.size() - 1);
+      for(const auto& route : bypass.routes)
+        if(const auto ports = bypassPortsOf(route); ports && ports != first)
+          res.push_back(*ports);
+    }
+    return res;
+  }
+
+  std::optional<Process::BypassPorts>
+  bypassPortsOf(const avnd::bypass_route& route) const noexcept
+  {
+    const auto in = avnd_input_idx_to_model_ports(route.input);
+    const auto out = avnd_output_idx_to_model_ports(route.output);
+    if(in.empty() || out.empty() || in[0]->type() != out[0]->type())
+      return std::nullopt;
+    return Process::BypassPorts{in[0], out[0]};
   }
 
   //! [id, value, name] for each control: see loadPreset.
@@ -921,6 +963,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         if(auto v = upgraded_value<P>(old_inlet->value(), *new_inlet))
           new_inlet->setValue(*v);
         // The cables into it: the document's cables point at this id, and the
@@ -967,6 +1010,7 @@ private:
 
         new_inlet->setExposed(old_inlet->exposed());
         new_inlet->setAddress(old_inlet->address());
+        new_inlet->setAddressUse(old_inlet->addressUse());
         new_inlet->takeCables(std::move(*old_inlet));
         auto it = ossia::find(m_inlets, old_inlet);
         SCORE_ASSERT(it != m_inlets.end());

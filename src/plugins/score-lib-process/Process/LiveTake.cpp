@@ -3,7 +3,9 @@
 #include "LiveTake.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
+#include <QApplication>
 #include <QFontMetrics>
 #include <QPainter>
 
@@ -110,8 +112,18 @@ QString LiveTake::status() const
 {
   if(!recording)
     return countingIn ? tr("Counting in") : tr("Waiting");
+  return tr("Recording %1").arg(elapsed());
+}
+
+QString LiveTake::elapsed() const
+{
+  if(!recording)
+    return {};
   const int64_t s = std::max<int64_t>(0, end - start) / flicksPerSecond;
-  return tr("Recording %1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+  auto res = QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+  if(const auto turn = pass(); turn > 0)
+    res += QStringLiteral(" x%1").arg(turn);
+  return res;
 }
 
 void LiveTake::paintContent(
@@ -386,29 +398,69 @@ void LiveTakes::remove(LiveTake* t)
 
 namespace
 {
+constexpr double sign_width = 18.;
+constexpr double title_margin = 3.;
+}
+
+LiveTakeTitle::LiveTakeTitle(const LiveTake& take, const QFont& font, double width)
+    : status{take.status()}
+{
+  auto bold = font;
+  bold.setBold(true);
+  const QFontMetrics names{bold}, times{font};
+  const auto widthOf = [&](const QString& text) {
+    return times.horizontalAdvance(text) + 2. * title_margin;
+  };
+  statusWidth = widthOf(status);
+  if(statusWidth + sign_width > width && take.recording)
+  {
+    status = take.elapsed();
+    statusWidth = widthOf(status);
+  }
+  sign = statusWidth + sign_width <= width;
+  if(statusWidth > width)
+  {
+    status = times.elidedText(
+        status, Qt::ElideRight, int(std::max(0., width - 2. * title_margin)));
+    statusWidth = width;
+  }
+  if(const double room = width - sign_width - statusWidth; room > 0.)
+  {
+    name = names.elidedText(take.name, Qt::ElideMiddle, int(room));
+    // Not the dots alone
+    if(name.size() < std::min<qsizetype>(3, take.name.size()))
+      name.clear();
+  }
+}
+
+namespace
+{
 void paintHeader(QPainter& p, const LiveTake& t, const QRectF& r)
 {
+  QFont f = p.font();
+  f.setPointSizeF(8.5);
+  f.setBold(false);
+  const LiveTakeTitle title{t, f, r.width()};
   p.setPen(Qt::NoPen);
   p.setBrush(recordRed());
   const double d = std::min(9., r.height() - 6.);
-  if(t.recording)
+  if(t.recording && title.sign)
     p.drawEllipse(QRectF{r.left() + 5., r.center().y() - d / 2., d, d});
-  QFont f = p.font();
-  f.setPointSizeF(8.5);
   f.setBold(true);
   p.setFont(f);
   p.setPen(Qt::white);
-  const QString st = t.status();
-  const double sw = QFontMetrics{f}.horizontalAdvance(st) + 6.;
-  const QRectF text{r.left() + d + 9., r.top(), r.width() - d - 12. - sw, r.height()};
   p.drawText(
-      text, Qt::AlignVCenter | Qt::AlignLeft,
-      QFontMetrics{f}.elidedText(t.name, Qt::ElideMiddle, int(text.width())));
+      QRectF{
+          r.left() + sign_width, r.top(), r.width() - sign_width - title.statusWidth,
+          r.height()},
+      Qt::AlignVCenter | Qt::AlignLeft, title.name);
   f.setBold(false);
   p.setFont(f);
   p.drawText(
-      QRectF{r.right() - sw, r.top(), sw - 3., r.height()},
-      Qt::AlignVCenter | Qt::AlignRight, st);
+      QRectF{
+          r.right() - title.statusWidth, r.top(), title.statusWidth - title_margin,
+          r.height()},
+      Qt::AlignVCenter | Qt::AlignRight, title.status);
 }
 }
 
@@ -437,10 +489,30 @@ void LiveTakeNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
   p->setBrush(takeFill(230, 0.1));
   p->drawRoundedRect(r, 3., 3.);
   paintHeader(*p, t, QRectF{r.left(), r.top(), r.width(), 20.});
-  // All of it, at least a few seconds wide
-  const int64_t to = std::max(t.end, t.start + 4 * flicksPerSecond);
   p->setRenderHint(QPainter::Antialiasing, false);
-  t.paintContent(*p, r.adjusted(4., 22., -4., -4.), t.start, to);
+  const QRectF content = r.adjusted(4., 22., -4., -4.);
+  if(const auto turn = t.pass(); turn > 0)
+  {
+    // As long as the loop it will be: what records goes over the pass before it
+    const int64_t from = t.start + (turn - 1) * t.passLength;
+    const double head
+        = content.left() + content.width() * double(t.end - from) / double(t.passLength);
+    const QRectF now{content.topLeft(), QPointF{head, content.bottom()}};
+    t.paintContent(*p, now, from, t.end);
+    if(turn > 1)
+    {
+      p->setOpacity(0.4);
+      t.paintContent(
+          *p, QRectF{QPointF{head, content.top()}, content.bottomRight()},
+          t.end - t.passLength, from);
+      p->setOpacity(1.);
+    }
+    return;
+  }
+  // Its length if it is known, else all of it, at least a few seconds wide
+  const int64_t to = t.length > 0 ? t.start + t.length
+                                  : std::max(t.end, t.start + 4 * flicksPerSecond);
+  t.paintContent(*p, content, t.start, to);
 }
 
 LiveTakeSpan::LiveTakeSpan(LiveTake& take, QGraphicsItem* parent)
@@ -463,7 +535,7 @@ void LiveTakeSpan::setGeometry(double zoom, double top, double height)
 {
   m_zoom = zoom > 0. ? zoom : 1.;
   m_top = top;
-  m_height = std::max(24., height);
+  m_height = height;
   layout();
 }
 
@@ -609,7 +681,7 @@ void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidg
   p->restore();
   const QRectF header{r.left(), r.top(), std::max(r.width(), 160.), 18.};
   p->setRenderHint(QPainter::Antialiasing, true);
-  paintHeader(*p, t, header.intersected(r.adjusted(0, 0, 200, 0)));
+  paintHeader(*p, t, QRectF{r.left(), r.top(), r.width(), std::min(18., r.height())});
   p->setRenderHint(QPainter::Antialiasing, false);
 }
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <Gfx/Graph/Node.hpp>
+#include <Gfx/Graph/TextureKind.hpp>
 
 namespace score::gfx
 {
@@ -25,6 +26,10 @@ public:
   //! node produces a texture directly rather than rendering into a
   //! downstream-provided render target.
   virtual QRhiTexture* textureForOutput(const Port& output);
+
+  //! The same for an input that takes a texture as it is, of this kind. A node
+  //! that hands over what others make can have one of each.
+  virtual QRhiTexture* grabbedTexture(const Port& output, TextureKind kind);
 
   //! Updates the sampler texture for an input port.
   //! Called when the upstream texture may have changed (edge add, RT recreation).
@@ -164,7 +169,12 @@ public:
   /// the mesh, which may be before this renderer's update().
   virtual void
   process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
-  void process(int32_t port, const ossia::scene_spec& v, const void* source_key);
+  virtual void
+  process(int32_t port, const ossia::scene_spec& v, const void* source_key);
+
+  /// The edges of an input port changed places: what was merged from them is
+  /// merged again.
+  void inputsReordered();
 
   /// Find the first geometry stored on the given sink port (across all
   /// sources). For single-producer-per-port consumers, which do not care
@@ -197,9 +207,9 @@ private:
   void rebuildMergedScene();
 
   /// The m_portScenes entries in the order each input port keeps its edges:
-  /// by source node id, then output index (see Edge::Edge). The map itself
+  /// by their order, then source node id and output index (see Edge). The map itself
   /// is sorted by the source Port's address, which changes from run to run,
-  /// and merge_scenes is order-sensitive: the first input carrying an
+  /// and merge_scenes is order-sensitive: the last input carrying an
   /// active camera wins.
   ossia::small_vector<const std::pair<std::pair<int32_t, const void*>, ossia::scene_spec>*, 4>
   portScenesInEdgeOrder() const;
@@ -274,6 +284,11 @@ private:
   int64_t materialChangedIndex{-1};
   int64_t renderTargetSpecsChangedIndex{-1};
 };
+
+//! The scene with its last root under this transform.
+SCORE_PLUGIN_GFX_EXPORT
+ossia::scene_spec
+transformedScene(const ossia::scene_spec& in, const ossia::transform3d& transform);
 
 struct Pass
 {

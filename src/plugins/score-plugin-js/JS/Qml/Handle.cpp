@@ -27,6 +27,8 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <ossia-qt/js_utilities.hpp>
 
 #include <QQmlEngine>
@@ -206,7 +208,7 @@ Handle::Handle(
     onRolledBack(since);
     changed();
   });
-  resolveObject();
+  resolve();
 }
 
 void Handle::watch(QObject* obj) const
@@ -270,12 +272,16 @@ void Handle::onStackChanged()
     case Life::Gone:
       break;
   }
+  if(!m_lastName.isEmpty())
+    resolve();
 }
 
 void Handle::onEdited()
 {
   if(m_life == Life::Dying && !m_replaced)
     m_replaced = !resolveObject();
+  if(!m_lastName.isEmpty())
+    resolve();
 }
 
 void Handle::onRolledBack(int64_t since)
@@ -303,6 +309,9 @@ Handle* Handle::make(QObject* obj)
       return nullptr;
     auto copy = new Handle{*h->m_doc,     h->m_path,      h->m_kind,
                            h->m_portName, h->m_portIndex, h->m_portOccurrence};
+    copy->m_userPort = h->m_userPort;
+    copy->m_lastName = h->m_lastName;
+    copy->m_lastOccurrence = h->m_lastOccurrence;
     if(h->m_life != Life::Alive)
     {
       copy->watch(nullptr);
@@ -389,17 +398,40 @@ bool hasPorts(QObject* obj)
 Process::Port* Handle::resolvePort(QObject& owner) const noexcept
 {
   const auto ports = portsOf(&owner, m_kind == Kind::Inlet);
-  if(!m_portName.isEmpty())
-  {
-    int skip = m_portOccurrence;
+  const auto named = [&](const QString& name, int skip) -> Process::Port* {
     for(auto p : ports)
-      if(p->name() == m_portName && skip-- == 0)
+      if(p->name() == name && skip-- == 0)
         return p;
     return nullptr;
+  };
+
+  Process::Port* res = ossia::contains(ports, m_userPort.data()) ? m_userPort.data()
+                                                                 : nullptr;
+  if(!res && !m_lastName.isEmpty())
+    res = named(m_lastName, m_lastOccurrence);
+  if(!res)
+  {
+    if(!m_portName.isEmpty())
+      res = named(m_portName, m_portOccurrence);
+    else if(ossia::valid_index(m_portIndex, ports))
+      res = ports[m_portIndex];
   }
-  if(m_portIndex >= 0 && m_portIndex < std::ssize(ports))
-    return ports[m_portIndex];
-  return nullptr;
+
+  const auto proc = res ? qobject_cast<Process::ProcessModel*>(&owner) : nullptr;
+  if(const auto own = proc ? proc->userPorts() : nullptr; own && own->contains(*res))
+  {
+    m_userPort = res;
+    m_lastName = res->name();
+    m_lastOccurrence = occurrenceOf(ports, int(ossia::find(ports, res) - ports.begin()));
+  }
+  return res;
+}
+
+Handle::PortRef Handle::portRef() const
+{
+  if(!m_lastName.isEmpty())
+    return {m_kind, m_lastName, m_portIndex, m_lastOccurrence};
+  return {m_kind, m_portName, m_portIndex, m_portOccurrence};
 }
 
 QObject* Handle::resolve() const noexcept
@@ -457,8 +489,7 @@ QObject* Handle::object() const noexcept
 
 QString Handle::path() const
 {
-  return m_path.toString()
-         + portSuffix({m_kind, m_portName, m_portIndex, m_portOccurrence});
+  return m_path.toString() + portSuffix(portRef());
 }
 
 QString Handle::type() const
@@ -1005,10 +1036,11 @@ double Handle::contentDuration() const
 
 bool Handle::samePlace(const Handle& h) const noexcept
 {
-  return h.m_doc == m_doc && h.m_kind == m_kind && h.m_path == m_path
-         && h.m_portName == m_portName
-         && (m_portName.isEmpty() ? h.m_portIndex == m_portIndex
-                                  : h.m_portOccurrence == m_portOccurrence);
+  if(h.m_doc != m_doc || h.m_kind != m_kind || h.m_path != m_path)
+    return false;
+  const auto a = portRef(), b = h.portRef();
+  return a.name == b.name
+         && (a.name.isEmpty() ? a.index == b.index : a.occurrence == b.occurrence);
 }
 
 bool Handle::equals(QObject* other) const
