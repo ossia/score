@@ -17,6 +17,7 @@ class QMimeData;
 struct VisitorVariant;
 namespace score
 {
+class Command;
 struct DocumentContext;
 class ResizeableItem;
 }
@@ -56,6 +57,12 @@ public:
       const TimeVal& duration, const QString& data, const Id<ProcessModel>& id,
       const score::DocumentContext& ctx, QObject* parent)
       = 0;
+
+  //! What a process that the user adds begins with: `submit` takes the commands, one
+  //! after the other, once `proc` is in its interval or in its host. Not for those
+  //! which a script, a preset or a copy makes.
+  virtual void
+  begin(const ProcessModel& proc, const std::function<void(score::Command*)>& submit) const;
 
   virtual Process::ProcessModel*
   load(const VisitorVariant&, const score::DocumentContext& ctx, QObject* parent)

@@ -4,6 +4,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Execution/TelemetryInterface.hpp>
+#include <Process/ExecutionSetup.hpp>
 
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
@@ -26,7 +27,7 @@ static void clearSteps(Patternist::ProcessModel& element)
     element.setExecSteps({});
     element.execStepsChanged();
   }
-  element.execPattern(-1, -1);
+  element.setExecPattern(-1, -1);
 }
 
 Executor::Executor(
@@ -70,6 +71,8 @@ Executor::Executor(
   // one: both ask, the node arbitrates and swaps on the next quantum.
   con(element, &Patternist::ProcessModel::currentPatternChanged, this,
       [this, node](int c) { in_exec([node, c] { node->request_pattern(c); }); });
+  con(element, &Patternist::ProcessModel::patternAsked, this,
+      [this, node](int c) { in_exec([node, c] { node->request_pattern(c); }); });
   con(*element.patternSelect, &Process::ControlInlet::valueChanged, this,
       [this, node](const ossia::value& v) {
     in_exec([node, c = ossia::convert<int>(v)] { node->request_pattern(c); });
@@ -108,7 +111,9 @@ Executor::Executor(
 
   // Built here so that the audio thread only has to move it in.
   con(element, &Patternist::ProcessModel::patternsChanged, this,
-      [this, node, &element]() {
+      [this, node, &setup = system().setup, &element]() {
+    // What a scene plays depends on the patterns there are.
+    setup.updateFollower(*element.patternSelect);
     in_exec([node, p = element.patterns()]() mutable {
       // Swap, not move: the execution queue hands the command to the GC queue
       // once it has run, so the old list is freed on the UI thread instead of
@@ -146,7 +151,7 @@ Executor::Executor(
         element->setExecSteps(std::move(steps));
         element->execStepsChanged();
       }
-      element->execPattern(
+      element->setExecPattern(
           shown.pattern.load(std::memory_order_relaxed),
           shown.pending.load(std::memory_order_relaxed));
     });

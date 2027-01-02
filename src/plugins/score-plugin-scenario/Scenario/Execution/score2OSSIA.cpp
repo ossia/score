@@ -162,16 +162,20 @@ ossia::state state(
   return s;
 }
 
-void play_state_from_ui(
-    const Scenario::StateModel& score_state, const Execution::Context& ctx)
+static void
+launch(const std::vector<State::Message>& messages, const Execution::Context& ctx)
 {
+  const auto send = [&](const ossia::execution_state& devices) {
+    ossia::state s;
+    for(const auto& m : messages)
+      addMessage(s, m, devices, &ctx.doc);
+    s.launch();
+  };
   if(ctx.execState)
   {
     // FIXME that does not look thread-safe at all !
     // what if devices are being added/removed in the exec thread !
-    ossia::state s;
-    Engine::score_to_ossia::state(s, score_state, *ctx.execState);
-    s.launch();
+    send(*ctx.execState);
   }
   else
   {
@@ -187,9 +191,22 @@ void play_state_from_ui(
       }
     });
 
-    auto state = Engine::score_to_ossia::state(score_state, *execState);
-    state.launch();
+    send(*execState);
   }
+}
+
+void play_state_from_ui(
+    const Scenario::StateModel& score_state, const Execution::Context& ctx)
+{
+  launch(messages(score_state), ctx);
+}
+
+void play_messages_from_ui(State::MessageList messages, const Execution::Context& ctx)
+{
+  std::vector<State::Message> all(
+      std::make_move_iterator(messages.begin()), std::make_move_iterator(messages.end()));
+  processStatesFirst(all, ctx.doc);
+  launch(all, ctx);
 }
 
 static ossia::destination

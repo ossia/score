@@ -29,6 +29,7 @@ class ProcessModel;
 }
 namespace Scenario
 {
+class IntervalModel;
 // TimeSync / event / state / state processes
 // or
 // Interval / processes
@@ -74,6 +75,7 @@ private:
   QModelIndex indexOf(const QObject* object) const;
   template <typename Processes>
   void followProcesses(const Processes& processes);
+  void followScenes(const IntervalModel& interval);
   //! What is shown for a selection
   static QList<const QObject*> rootsOf(const QList<const IdentifiedObjectAbstract*>& sel);
   //! What is under another root, as a merged event: only shown there meanwhile

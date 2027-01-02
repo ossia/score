@@ -798,8 +798,10 @@ TEST_CASE(
     {
       // The full view's nodal canvas falls back to a process drop of its own
       // when the interval's drop handlers did not take the drop
+      QGraphicsScene scene;
       Scenario::NodalIntervalView nodal{
-          Scenario::NodalIntervalView::AllItems, root, pres.context().context, nullptr};
+          Scenario::NodalIntervalView::AllItems, root, pres.context().context,
+          scene.addRect(QRectF{})};
       const auto processes = root.processes.size();
 
       MenuDriver menus;
@@ -864,5 +866,91 @@ TEST_CASE(
     CHECK(std::ranges::count_if(drops, [&](auto& d) {
       return d.creation.key == patternKey;
     }) == 1);
+  });
+}
+
+TEST_CASE(
+    "Drop handlers: a graph closed while the menu asks takes nothing",
+    "[drop][choice][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& nodal = *qobject_cast<Nodal::Model*>(score::test::add_process(
+        *doc,
+        QString::fromUtf8(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Nodal::Model>::get().impl())),
+        {}));
+    auto& root = score::test::base_interval(*doc);
+    auto& pres = *score::IDocument::try_presenterDelegate<
+        Scenario::ScenarioDocumentPresenter>(*doc);
+    pres.setDisplayedProcess(&nodal);
+    score::test::run_events_for(200);
+    auto shown = ossia::get_if<Scenario::CentralProcessDisplay>(&pres.display());
+    REQUIRE(shown);
+    const QPointer host{dynamic_cast<Dataflow::HostPresenter*>(shown->presenter)};
+    REQUIRE(host);
+
+    auto& handlers = const_cast<Process::ProcessDropHandlerList&>(
+        ctx.interfaces<Process::ProcessDropHandlerList>());
+    const auto key = Metadata<ConcreteKey_k, Patternist::ProcessModel>::get();
+    add<FakeC>(handlers, "C", {"zzq"});
+    add<FakeD>(handlers, "D", {"zzq"}).made = key;
+    const QString name = ctx.interfaces<Process::ProcessFactoryList>().get(key)->prettyName();
+    QTemporaryDir dir;
+    const QString file = make_file(dir.filePath("one.zzq"), "1");
+    const int index = doc->commandStack().currentIndex();
+
+    MenuDriver menus;
+    menus.answer = [&](QMenu& m) {
+      pres.setDisplayedInterval(&root);
+      CHECK(!host);
+      click(m, name);
+    };
+    QMimeData mime;
+    host->on_drop({10., 10.}, with_files(mime, {file}));
+    CHECK(menus.shown == 1);
+    CHECK(!host);
+    CHECK(nodal.nodes.empty());
+    CHECK(doc->commandStack().currentIndex() == index);
+  });
+}
+
+TEST_CASE("The box made for a dropped process keeps the name of a box", "[integration][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenario = score::test::base_scenario(*doc);
+    Process::ProcessModel* proc{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      proc = m.createProcessInNewSlot(
+          root, Metadata<ConcreteKey_k, Patternist::ProcessModel>::get(), {});
+      m.commit();
+    }
+    REQUIRE(proc);
+    auto& pres = rootScenarioPresenter(ctx, *doc, scenario);
+
+    JSONReader r;
+    r.stream.StartObject();
+    Process::copyProcess(r, *proc);
+    r.obj["Path"] = score::IDocument::path(*proc);
+    r.obj["Duration"] = 4000.;
+    r.stream.EndObject();
+    QMimeData mime;
+    mime.setData(score::mime::layerdata(), r.toByteArray());
+    const auto before = scenario.intervals.size();
+    sendDrop(pres, {300., 100.}, mime);
+    REQUIRE(scenario.intervals.size() == before + 1);
+    for(auto& box : scenario.intervals)
+    {
+      const auto name = box.metadata().getName();
+      INFO(name.toStdString());
+      CHECK(!name.isEmpty());
+      CHECK(!name.startsWith('.'));
+    }
   });
 }

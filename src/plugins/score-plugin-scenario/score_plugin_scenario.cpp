@@ -62,6 +62,8 @@
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Inspector/ScenarioInspectorFactory.hpp>
 #include <Scenario/Inspector/ScenarioInspectorWidgetFactoryWrapper.hpp>
+#include <Scenario/Inspector/Scene/SceneFollowDialog.hpp>
+#include <Scenario/Inspector/Scene/SceneInspector.hpp>
 #include <Scenario/Library/SlotLibraryHandler.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioFactory.hpp>
@@ -272,6 +274,7 @@ std::vector<score::InterfaceBase*> score_plugin_scenario::factories(
       FW<score::PanelDelegateFactory, Scenario::ObjectPanelDelegateFactory>,
       //      FW<score::PanelDelegateFactory, Scenario::PanelDelegateFactory>,
       FW<Process::ProcessDropHandler, Scenario::ProcessDataDropHandler>,
+      FW<Process::PortContextMenuFactory, Scenario::SceneFollowMenu>,
       FW<Scenario::DropHandler, Scenario::MessageDropHandler, Scenario::DropScenario,
          Scenario::DropScoreInScenario, Scenario::DropProcessInScenario,
          Scenario::DropPresetInScenario, Scenario::DropLayerInScenario>,
@@ -280,6 +283,7 @@ std::vector<score::InterfaceBase*> score_plugin_scenario::factories(
          Scenario::DropSnippetInInterval,
          Scenario::AutomationDropHandler, Scenario::DropPresetInInterval>,
       FW<Inspector::InspectorWidgetFactory, ScenarioInspectorWidgetFactoryWrapper,
+         Scenario::SceneInspectorFactory,
          Scenario::TempoPointInspectorFactory, Scenario::InspectorWidgetDelegateFactory
          //          , Interpolation::StateInspectorFactory
          //          , Interpolation::InspectorFactory

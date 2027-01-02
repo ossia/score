@@ -129,14 +129,19 @@ public:
       const score::DocumentContext& ctx, QObject* parent);
   ~ScriptableInterval();
 
-  //! score:/intervals/<name> while the interval is scriptable.
+  //! score:/intervals/<name> while the interval is scriptable or has scenes.
   ossia::net::node_base* node() const noexcept { return m_node; }
 
 private:
   void add(Process::ProcessModel& proc);
   void remove(const Process::ProcessModel& proc);
   void refresh();
+  void publishTransport();
+  void publishScenes();
+  void unpublish(std::initializer_list<const char*> children);
   void publishState();
+  void publishSceneStatus();
+  ossia::net::node_base& child(ossia::net::node_base& parent, const char* name);
 
   ScriptableRoots m_roots;
   std::vector<std::pair<Process::ProcessModel*, ScriptableProcessBase*>> m_children;
@@ -147,6 +152,10 @@ private:
   ossia::net::parameter_base* m_running{};
   ossia::net::parameter_base* m_position{};
   ossia::net::parameter_base* m_runs{};
+  std::vector<std::unique_ptr<ParameterBinding>> m_sceneBindings;
+  ossia::net::parameter_base* m_scene{};
+  ossia::net::parameter_base* m_pendingScene{};
+  ossia::net::parameter_base* m_heldScenes{};
   bool m_lastRunning{};
   float m_lastPosition{};
   int m_lastRuns{};

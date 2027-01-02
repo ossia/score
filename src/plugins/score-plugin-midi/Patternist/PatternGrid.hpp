@@ -1,6 +1,7 @@
 #pragma once
-#include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
+
+#include <Scenario/Document/Interval/TimeGrid.hpp>
 
 #include <ossia/editor/scenario/time_signature.hpp>
 
@@ -8,26 +9,12 @@
 
 #include <score_plugin_midi_export.h>
 
-#include <utility>
 #include <vector>
 
 namespace Patternist
 {
-//! The bar grid a pattern plays on, in the time base of the interval whose
-//! musical positions the engine reads: the closest one, from the layer's own
-//! upwards, with a time signature or a tempo curve.
-struct TimeGrid
-{
-  //! Date of the layer's left edge.
-  TimeVal origin{};
-  //! Date the process starts playing at. The steps count from the bar line at
-  //! or before `origin`, where its content starts.
-  TimeVal playStart{};
-  //! Sorted by date. Empty, or before the first entry, is 4/4 from 0.
-  std::vector<std::pair<TimeVal, ossia::time_signature>> signatures;
-
-  bool operator==(const TimeGrid&) const noexcept = default;
-};
+using Scenario::signatureAt;
+using Scenario::TimeGrid;
 
 //! One step as it falls on the timeline.
 struct StepSlot
@@ -63,10 +50,6 @@ inline std::vector<StepSlot> timelineSlots(
 {
   return timelineSlots(p.length, p.division, grid, zoom, width, maxSlots);
 }
-
-//! The signature in effect at `date`.
-SCORE_PLUGIN_MIDI_EXPORT
-ossia::time_signature signatureAt(const TimeGrid& grid, TimeVal date) noexcept;
 
 //! The steps of a pattern spread evenly over [x0; x1[, grouped in beats and
 //! bars of `sig` counted from the first step.

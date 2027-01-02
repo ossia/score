@@ -21,6 +21,7 @@ namespace score
 class QuantificationWidget;
 }
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 namespace Inspector
@@ -111,6 +112,7 @@ private:
   QCheckBox* m_hasMin{};
   QCheckBox* m_hasMax{};
   score::QuantificationWidget* m_quantization{};
+  QComboBox* m_scenes{};
   std::array<bool, 4> m_folded{};
   bool m_pending{};
 };

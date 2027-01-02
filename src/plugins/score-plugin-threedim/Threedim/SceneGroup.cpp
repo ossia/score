@@ -3,54 +3,14 @@
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>
 
-#include <ossia/detail/ptr_set.hpp>
+#include <ossia/dataflow/geometry_port.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace Threedim
 {
-
-namespace
-{
-// Concatenate a shared vector from two nullable inputs while deduping
-// by shared_ptr identity. Reuses the lone non-null input's shared_ptr
-// when only one contributes — the same identity-preserving passthrough
-// merge_scenes does. When both contribute, an entry from `b` is dropped
-// when its underlying object pointer already appeared in `a`. This is
-// the SceneGroup safety net for users who wire the same upstream to
-// more than one of the four input slots: each slot would otherwise
-// contribute the same component vectors and the downstream visitor
-// would walk every cloud / mesh / light N times.
-template <typename T>
-std::shared_ptr<const std::vector<T>> mergeSharedVec(
-    const std::shared_ptr<const std::vector<T>>& a,
-    const std::shared_ptr<const std::vector<T>>& b)
-{
-  if(!a || a->empty())
-    return b;
-  if(!b || b->empty())
-    return a;
-  // Same shared_ptr-vector instance on both sides: nothing to dedup,
-  // return one copy. Cheaper than building a fresh vector + ptr_set.
-  if(a == b)
-    return a;
-  auto merged = std::make_shared<std::vector<T>>();
-  merged->reserve(a->size() + b->size());
-  ossia::ptr_set<const typename T::element_type*> seen;
-  for(const auto& x : *a)
-  {
-    if(x && seen.insert(x.get()).second)
-      merged->push_back(x);
-  }
-  for(const auto& x : *b)
-  {
-    if(x && seen.insert(x.get()).second)
-      merged->push_back(x);
-  }
-  return merged;
-}
-} // namespace
 
 void SceneGroup::rebuild()
 {
@@ -67,38 +27,9 @@ void SceneGroup::rebuild()
     m_cached_in[i] = s;
     m_cached_ver[i] = v;
   }
-  // Collect roots from all non-empty inputs; also concat materials /
-  // animations / cameras / skeletons additively. Dedup roots by shared_ptr
-  // identity: the same upstream may be wired into several input slots.
-  auto merged_roots
-      = std::make_shared<std::vector<ossia::scene_node_ptr>>();
-  ossia::ptr_set<const ossia::scene_node*> seen_roots;
-  std::shared_ptr<const std::vector<ossia::material_component_ptr>> mats;
-  std::shared_ptr<const std::vector<ossia::animation_component_ptr>> anims;
-  std::shared_ptr<const std::vector<ossia::camera_component_ptr>> cams;
-  std::shared_ptr<const std::vector<ossia::skeleton_component_ptr>> skels;
-  ossia::scene_environment env{};
-  ossia::scene_node_id active_cam{};
-
-  for(int i = 0; i < 4; ++i)
-  {
-    const auto& s = inputs_list[i]->state;
-    if(!s)
-      continue;
-    if(s->roots)
-      for(const auto& r : *s->roots)
-        if(r && seen_roots.insert(r.get()).second)
-          merged_roots->push_back(r);
-    mats = mergeSharedVec(mats, s->materials);
-    anims = mergeSharedVec(anims, s->animations);
-    cams = mergeSharedVec(cams, s->cameras);
-    skels = mergeSharedVec(skels, s->skeletons);
-    // First contributor's environment + active_camera wins.
-    if(i == 0 || !env.skybox_texture.native_handle)
-      env = s->environment;
-    if(active_cam.value == 0 && s->active_camera_id.value != 0)
-      active_cam = s->active_camera_id;
-  }
+  const std::array<ossia::scene_spec, 4> specs{
+      *inputs_list[0], *inputs_list[1], *inputs_list[2], *inputs_list[3]};
+  const auto merged = ossia::merge_scenes(specs);
 
   // Build the wrapping parent node.
   ossia::scene_transform xform;
@@ -119,10 +50,18 @@ void SceneGroup::rebuild()
 
   auto children
       = std::make_shared<std::vector<ossia::scene_payload>>();
-  children->reserve(merged_roots->size() + 1);
-  children->push_back(xform);
-  for(auto& r : *merged_roots)
-    children->push_back(r);
+  if(merged.state && merged.state->roots)
+  {
+    children->reserve(merged.state->roots->size() + 1);
+    children->push_back(xform);
+    for(const auto& r : *merged.state->roots)
+      if(r)
+        children->push_back(r);
+  }
+  else
+  {
+    children->push_back(xform);
+  }
 
   auto parent = std::make_shared<ossia::scene_node>();
   parent->name
@@ -133,14 +72,9 @@ void SceneGroup::rebuild()
   auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
   roots->push_back(std::move(parent));
 
-  auto state = std::make_shared<ossia::scene_state>();
+  auto state = merged.state ? std::make_shared<ossia::scene_state>(*merged.state)
+                            : std::make_shared<ossia::scene_state>();
   state->roots = std::move(roots);
-  state->materials = std::move(mats);
-  state->animations = std::move(anims);
-  state->cameras = std::move(cams);
-  state->skeletons = std::move(skels);
-  state->environment = std::move(env);
-  state->active_camera_id = active_cam;
   state->version = ++m_version_counter;
   state->dirty_index = 1;
 

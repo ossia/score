@@ -7,14 +7,18 @@
 #include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 #include <Process/TimeValue.hpp>
 
 #include <Curve/CurveModel.hpp>
 #include <Curve/Segment/Linear/LinearSegment.hpp>
 
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
+#include <Scenario/Document/Interval/SceneModel.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Interval/IntervalDurations.hpp>
+#include <Scenario/Document/Interval/SceneRow.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -88,6 +92,7 @@ IntervalModel::~IntervalModel()
           && !is_custom_serialized<IntervalModel>::value,
       "");
   processes.clear();
+  m_sceneModels.clear();
   identified_object_destroying(this);
 }
 void IntervalModel::initConnections()
@@ -195,6 +200,8 @@ TimeVal IntervalModel::contentDuration() const noexcept
 {
   TimeVal min_time
       = (duration.isMaxInfinite() ? duration.defaultDuration() : duration.maxDuration());
+  if(!sceneMarkers().empty())
+    min_time = std::max(min_time, sceneMarkers().back().date);
 
   for(Process::ProcessModel& proc : processes)
   {
@@ -285,6 +292,238 @@ void IntervalModel::setExclusiveGroup(int g)
     m_exclusiveGroup = g;
     exclusiveGroupChanged(g);
   }
+}
+
+const Process::SceneSettings* IntervalModel::scenes() const noexcept
+{
+  return m_ownScenes && m_scenes && !m_scenes->scenes.empty() ? m_scenes.get() : nullptr;
+}
+
+SceneLevel IntervalModel::sceneLevel() const noexcept
+{
+  return !m_ownScenes ? SceneLevel::Parent
+         : scenes()   ? SceneLevel::Own
+                      : SceneLevel::None;
+}
+
+void IntervalModel::onHeldScenesChanged(
+    const QObject& receiver, std::function<void()> f) const
+{
+  connect(this, &IntervalModel::scenesChanged, &receiver, std::move(f));
+}
+
+TimeVal IntervalModel::latestEnd() const noexcept
+{
+  return std::max(duration.defaultDuration(), duration.maxDuration());
+}
+
+void IntervalModel::setWaitingMarker(std::optional<TimeVal> date)
+{
+  if(date == m_waitingMarker)
+    return;
+  m_waitingMarker = date;
+  waitingMarkerChanged();
+}
+
+void IntervalModel::setFollowsMarkers(bool follows)
+{
+  if(follows == m_followsMarkers)
+    return;
+  m_followsMarkers = follows;
+  followsMarkersChanged();
+}
+
+bool IntervalModel::reaches(const TimeVal& date) const noexcept
+{
+  const auto end = latestEnd();
+  return end.infinite() || date < end;
+}
+
+void IntervalModel::showSceneMarkers()
+{
+  if(const auto& m = sceneMarkers();
+     !m.empty() && m.back().date > duration.guiDuration())
+    duration.setGuiDuration(m.back().date * 1.1);
+}
+
+void IntervalModel::onLatestEndChanged(
+    const QObject& receiver, std::function<void()> f) const
+{
+  connect(&duration, &IntervalDurations::maxDurationChanged, &receiver, std::move(f));
+}
+
+void IntervalModel::setScenes(const std::optional<Process::SceneSettings>& s, bool own)
+{
+  if(own == m_ownScenes && (s ? (m_scenes && *m_scenes == *s) : !m_scenes))
+    return;
+  m_scenes = s ? std::make_unique<Process::SceneSettings>(*s) : nullptr;
+  m_ownScenes = own;
+  updateSceneModels();
+  showSceneMarkers();
+  scenesChanged();
+}
+
+SceneModel* IntervalModel::sceneModel(const Id<Process::Scene>& scene) const noexcept
+{
+  const auto it = ossia::find_if(
+      m_sceneModels, [&](const auto& m) { return m->id().val() == scene.val(); });
+  return it != m_sceneModels.end() ? it->get() : nullptr;
+}
+
+void IntervalModel::updateSceneModels()
+{
+  const auto has = [this](const SceneModel& m) {
+    return m_scenes && m_scenes->find(Id<Process::Scene>{m.id().val()});
+  };
+  ossia::remove_erase_if(m_sceneModels, [&](const auto& m) { return !has(*m); });
+  if(!m_scenes)
+    return;
+  for(const auto& scene : m_scenes->scenes)
+  {
+    if(sceneModel(scene.id))
+      continue;
+    // By id: an undo gives the same order back
+    const auto at = ossia::find_if(
+        m_sceneModels, [&](const auto& m) { return m->id().val() > scene.id.val(); });
+    auto& m = **m_sceneModels.insert(
+        at, std::make_unique<SceneModel>(Id<SceneModel>{scene.id.val()}, *this));
+    m.processes.added.connect<&IntervalModel::on_sceneProcess>(this);
+    m.processes.removed.connect<&IntervalModel::on_sceneProcess>(this);
+  }
+}
+
+void IntervalModel::on_sceneProcess(const Process::ProcessModel&)
+{
+  sceneProcessesChanged();
+}
+
+const std::vector<Process::SceneMarker>& IntervalModel::sceneMarkers() const noexcept
+{
+  static const std::vector<Process::SceneMarker> none;
+  const auto s = scenes();
+  return s ? s->markers : none;
+}
+
+void IntervalModel::setSceneMarkers(const std::vector<Process::SceneMarker>& markers)
+{
+  if(!m_scenes || m_scenes->markers == markers)
+    return;
+  m_scenes->markers = markers;
+  showSceneMarkers();
+  scenesChanged();
+}
+
+const Process::SceneStatus& IntervalModel::sceneStatus() const noexcept
+{
+  static const Process::SceneStatus none;
+  return m_sceneStatus ? *m_sceneStatus : none;
+}
+
+void IntervalModel::setSceneStatus(const Process::SceneStatus& s)
+{
+  if(sceneStatus() == s)
+    return;
+  auto before = sceneStatus();
+  before.wait = s.wait;
+  const bool same = before == s;
+  if(s == Process::SceneStatus{})
+    m_sceneStatus.reset();
+  else if(m_sceneStatus)
+    *m_sceneStatus = s;
+  else
+    m_sceneStatus = std::make_unique<Process::SceneStatus>(s);
+  if(same)
+    sceneWaitChanged();
+  else
+    sceneStatusChanged();
+}
+
+void IntervalModel::forgetWaitingScene()
+{
+  if(!sceneStatus().running)
+    setSceneStatus({});
+}
+
+const Process::TriggerStates& IntervalModel::triggerStates() const noexcept
+{
+  static const Process::TriggerStates none;
+  return m_triggerStates ? *m_triggerStates : none;
+}
+
+void IntervalModel::setTriggerStates(Process::TriggerStates s)
+{
+  if(triggerStates() == s)
+    return;
+  if(s.empty())
+    m_triggerStates.reset();
+  else if(m_triggerStates)
+    *m_triggerStates = std::move(s);
+  else
+    m_triggerStates = std::make_unique<Process::TriggerStates>(std::move(s));
+  triggerStatesChanged();
+}
+
+void IntervalModel::forEachAddress(
+    const std::function<void(const State::AddressAccessor&)>& f) const
+{
+  if(!m_scenes)
+    return;
+  for(const auto& s : m_scenes->scenes)
+  {
+    for(const auto& m : s.messages)
+      f(m.address);
+    LocalTree::forEachAddress(s.trigger, f);
+  }
+}
+
+static std::optional<Process::SceneSettings>
+mappedScenes(const Process::SceneSettings* scenes, const LocalTree::AddressMapping& map)
+{
+  if(!scenes || ossia::none_of(scenes->scenes, [](const Process::Scene& s) {
+       return !s.messages.empty() || s.trigger.hasChildren();
+     }))
+    return std::nullopt;
+  auto res = *scenes;
+  bool changed = false;
+  for(auto& s : res.scenes)
+  {
+    for(auto& m : s.messages)
+    {
+      if(auto next = map(m.address))
+      {
+        m.address = *std::move(next);
+        changed = true;
+      }
+    }
+    LocalTree::mapAddresses(s.trigger, map, changed);
+  }
+  if(!changed || res == *scenes)
+    return std::nullopt;
+  return res;
+}
+
+void IntervalModel::mapAddresses(const LocalTree::AddressMapping& map)
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    setScenes(next, m_ownScenes);
+}
+
+score::Command*
+IntervalModel::changeAddresses(const LocalTree::AddressMapping& map) const
+{
+  if(auto next = mappedScenes(m_scenes.get(), map))
+    return new Command::ChangeSceneAddresses{*this, *std::move(next)};
+  return nullptr;
+}
+
+void IntervalModel::onAddressesChanged(QObject& receiver, std::function<void()> f)
+{
+  con(*this, &IntervalModel::scenesChanged, &receiver, std::move(f));
+}
+
+QString IntervalModel::holderName() const
+{
+  return tr("Scenes of %1").arg(metadata().getName());
 }
 
 void IntervalModel::setScriptable(bool b)
@@ -924,11 +1163,11 @@ void IntervalModel::setSlotHeight(const SlotId& slot, double height)
 
 double IntervalModel::getHeight() const noexcept
 {
-  double h = 0.;
-  const double slotSize = (this->smallViewVisible() ? 1. : 0.);
+  double h = SceneRow::shownInBox(*this) ? SceneRow::Height + 2. : 0.;
+  const bool shown = smallViewVisible();
   for(const auto& slot : m_smallView)
   {
-    h += slot.height * slotSize + SlotHeader::headerHeight()
+    h += (shown ? slot.height : -1.) + SlotHeader::headerHeight()
          + SlotFooter::footerHeight();
   }
   return h;

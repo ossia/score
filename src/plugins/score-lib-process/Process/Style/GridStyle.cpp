@@ -263,6 +263,15 @@ void GridStyle::current(QPainter& p, const QRectF& r, double radius)
   paintBorder(p, r, radius, mix(style.background, style.light, 0.45));
 }
 
+void GridStyle::played(QPainter& p, const QRectF& r, double radius)
+{
+  paintBorder(
+      p, r, radius,
+      score::readable(
+          Style::instance().IntervalPlayFill().main.brush.color(), instance().cell[0],
+          2.));
+}
+
 QColor GridStyle::frame(QPainter& p, const QRectF& r, Place place) const
 {
   const QColor color = place == Place::Rest      ? mix(background, light, 0.35)

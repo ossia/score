@@ -3,9 +3,11 @@
 #include <Process/Dataflow/PortSerialization.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Scene/Scene.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/TimeValueSerialization.hpp>
 
+#include <Scenario/Document/Interval/SceneModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -171,6 +173,12 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << bool(interval.m_viewModeSettled) << interval.m_muted << interval.m_soloed
            << interval.m_exclusiveGroup << interval.m_scriptable;
 
+  m_stream << bool(interval.m_ownScenes) << bool(interval.m_scenes);
+  if(interval.m_scenes)
+    m_stream << *interval.m_scenes;
+  for(const auto& scene : interval.m_sceneModels)
+    m_stream << scene->id() << scene->processes;
+
   insertDelimiter();
 }
 
@@ -235,6 +243,24 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
   interval.m_muted = muted;
   interval.m_liveMuted = muted;
   interval.m_soloed = soloed;
+
+  bool own{}, scenes{};
+  m_stream >> own >> scenes;
+  interval.m_ownScenes = own;
+  if(scenes)
+  {
+    interval.m_scenes = std::make_unique<Process::SceneSettings>();
+    m_stream >> *interval.m_scenes;
+  }
+  interval.updateSceneModels();
+  for(std::size_t i = 0; i < interval.m_sceneModels.size(); i++)
+  {
+    Id<Scenario::SceneModel> id;
+    m_stream >> id;
+    auto& scene = *interval.sceneModel(Id<Process::Scene>{id.val()});
+    EntityMapSerializer::writeTo<Process::ProcessFactoryList>(
+        *this, scene.processes, interval.context(), &scene);
+  }
 
   checkDelimiter();
 }
@@ -307,6 +333,24 @@ JSONReader::read(const Scenario::IntervalModel& interval)
     obj["ExclusiveGroup"] = interval.m_exclusiveGroup;
   if(interval.m_scriptable)
     obj["Scriptable"] = true;
+  obj["OwnScenes"] = bool(interval.m_ownScenes);
+  if(const auto s = interval.sceneSettings(); s && *s != Process::SceneSettings{})
+    obj["Scenes"] = *s;
+  if(ossia::any_of(
+         interval.m_sceneModels, [](const auto& s) { return !s->processes.empty(); }))
+  {
+    stream.Key("SceneProcesses");
+    stream.StartArray();
+    for(const auto& scene : interval.m_sceneModels)
+      if(!scene->processes.empty())
+      {
+        stream.StartObject();
+        obj["Scene"] = scene->id();
+        obj[strings.Processes] = scene->processes;
+        stream.EndObject();
+      }
+    stream.EndArray();
+  }
 }
 
 template <>
@@ -459,4 +503,23 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
   interval.m_exclusiveGroup = std::clamp(
       interval.m_exclusiveGroup, -1, Scenario::IntervalModel::maxExclusiveGroup);
   assign_with_default(interval.m_scriptable, obj.tryGet("Scriptable"), false);
+  if(auto s = obj.tryGet("Scenes"))
+  {
+    interval.m_scenes = std::make_unique<Process::SceneSettings>();
+    *interval.m_scenes <<= *s;
+  }
+  const auto own = obj.tryGet("OwnScenes");
+  interval.m_ownScenes = own ? own->toBool() : bool(interval.m_scenes);
+  interval.updateSceneModels();
+  if(const auto scenes = obj.tryGet("SceneProcesses"))
+    for(const auto& saved : scenes->toArray())
+    {
+      JSONWriter w{saved};
+      Id<Process::Scene> id;
+      id <<= w.obj["Scene"];
+      if(const auto scene = interval.sceneModel(id))
+        EntityMapSerializer::writeTo<Process::ProcessFactoryList>(
+            JSONWriter(w.obj[strings.Processes].obj), scene->processes,
+            interval.context(), scene);
+    }
 }

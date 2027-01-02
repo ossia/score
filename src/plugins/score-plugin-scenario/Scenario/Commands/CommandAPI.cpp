@@ -124,9 +124,17 @@ Process::ProcessModel* Macro::createProcess(
     auto& p = *it;
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(p, data.prettyName));
+    begin(p);
     return &p;
   }
   return nullptr;
+}
+
+void Macro::begin(const Process::ProcessModel& proc)
+{
+  const auto& app = score::IDocument::documentContext(proc).app;
+  if(const auto f = app.interfaces<Process::ProcessFactoryList>().get(proc.concreteKey()))
+    f->begin(proc, [this](score::Command* cmd) { m.submit(cmd); });
 }
 
 void Macro::keepValuesAround(
@@ -200,6 +208,7 @@ Process::ProcessModel* Macro::createProcessInNewSlot(
   {
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
     return p;
   }
   return nullptr;
@@ -212,6 +221,7 @@ Process::ProcessModel* Macro::createProcessInNewSlot(
   {
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
     return p;
   }
   return nullptr;
@@ -287,6 +297,7 @@ Process::ProcessModel* Macro::createChildProcess(
   {
     if(!data.prettyName.isEmpty())
       m.submit(new ChangeElementName<Process::ProcessModel>(*p, data.prettyName));
+    begin(*p);
   }
   return p;
 }
@@ -523,6 +534,19 @@ void Macro::findAndReplace(
       auto addr = port->address();
       State::rerootAddress(addr.address, m_oldAddress, m_newAddress);
       m.submit(new Process::ChangePortAddress(*port, addr));
+    }
+    else if(auto holder = dynamic_cast<LocalTree::AddressHolder*>(obj))
+    {
+      const auto map = [&](const State::AddressAccessor& a)
+          -> std::optional<State::AddressAccessor> {
+        if(!State::addressIsChildOf(m_oldAddress, a.address))
+          return std::nullopt;
+        auto res = a;
+        State::rerootAddress(res.address, m_oldAddress, m_newAddress);
+        return res;
+      };
+      if(auto cmd = holder->changeAddresses(map))
+        m.submit(cmd);
     }
   }
 

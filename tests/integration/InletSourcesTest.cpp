@@ -7,9 +7,12 @@
 #include <Process/Dataflow/InletSources.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
 #include <Process/Execution/SourcesWatch.hpp>
+#include <Process/Scene/Scene.hpp>
+#include <Process/Scene/SceneFollow.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
+#include <Scenario/Commands/Scene/SceneCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
@@ -111,6 +114,17 @@ struct Piece
                   LocalTree::scriptableAddress(control_named(*knob, "Offset"))});
     REQUIRE(in().address().isSet());
   }
+  void scenes(std::vector<std::pair<const char*, float>> values)
+  {
+    Process::SceneFollow f;
+    for(auto& [name, v] : values)
+    {
+      submit<Scenario::Command::AddScene>(root(), QString::fromLatin1(name));
+      f.values.insert({root().scenes()->scenes.back().id, ossia::value{v}});
+    }
+    f.setScenes(score::IDocument::unsafe_path(root()), *root().scenes());
+    submit<Process::SetSceneFollow>(in(), std::move(f));
+  }
 };
 
 //! What the node of the inlet has after each buffer: it outputs it
@@ -137,6 +151,14 @@ struct Player
     score::test::published(
         p.ctx(), LocalTree::scriptableAddress(control_named(*p.knob, "Offset")))
         .push_value(v);
+  }
+  void launch(const char* scene)
+  {
+    Process::SceneRequest r;
+    r.scene = std::string{scene};
+    r.quantization = 0.;
+    r.asker = Process::SceneAsker::Interface;
+    p.root().sceneRequested(r);
   }
   float tick()
   {
@@ -190,6 +212,48 @@ TEST_CASE("Each source of an inlet alone, turned off and on", "[integration][inl
       play.tick();
       play.push(0.75f);
       CHECK(play.tick() == 0.75f);
+    }
+    SECTION("the scenes")
+    {
+      p.scenes({{"Verse", 0.25f}, {"Chorus", 0.5f}});
+      Player play{p};
+      play.launch("Chorus");
+      play.tick();
+      CHECK(play.tick() == 0.5f);
+      play.launch("Verse");
+      play.play.commands();
+      CHECK(play.tick() == 0.25f);
+
+      auto off = *p.in().sceneFollow();
+      off.enabled = false;
+      p.submit<Process::SetSceneFollow>(p.in(), off);
+      play.launch("Chorus");
+      play.play.commands();
+      CHECK(play.tick() == 0.25f);
+      p.undo();
+      play.tick();
+      play.launch("Verse");
+      play.play.commands();
+      CHECK(play.tick() == 0.25f);
+    }
+    SECTION("none: the value set by hand")
+    {
+      p.submit<Process::SetCableEnabled>(p.cable(*p.a), false);
+      p.address();
+      p.submit<Process::SetAddressEnabled>(p.in(), false);
+      p.scenes({{"Verse", 0.25f}});
+      auto off = *p.in().sceneFollow();
+      off.enabled = false;
+      p.submit<Process::SetSceneFollow>(p.in(), off);
+      CHECK(!Process::isFed(p.in()));
+
+      Player play{p};
+      play.sent = {{p.a, 0.5f}};
+      play.push(0.75f);
+      play.launch("Verse");
+      CHECK(play.tick() == by_hand);
+      p.in().setValue(0.125f);
+      CHECK(play.tick() == 0.125f);
     }
   });
 }
@@ -251,6 +315,80 @@ TEST_CASE("Two sources of an inlet: the most recent value wins", "[integration][
       play.push(0.125f);
       CHECK(play.tick() == 0.125f);
     }
+    SECTION("an address and the scenes")
+    {
+      p.address();
+      p.scenes({{"Verse", 0.25f}, {"Chorus", 0.5f}});
+      REQUIRE(p.in().sceneFollow());
+      REQUIRE(p.in().address().isSet());
+      Player play{p};
+      play.push(0.75f);
+      CHECK(play.tick() == 0.75f);
+      play.launch("Verse");
+      play.play.commands();
+      CHECK(play.tick() == 0.25f);
+      CHECK(play.tick() == 0.25f);
+      play.push(0.125f);
+      CHECK(play.tick() == 0.125f);
+    }
+    SECTION("a cable and the scenes")
+    {
+      p.cable(*p.a);
+      p.scenes({{"Verse", 0.25f}});
+      Player play{p};
+      play.sent = {{p.a, 0.5f}};
+      CHECK(play.tick() == 0.5f);
+      play.launch("Verse");
+      play.play.commands();
+      CHECK(play.tick() == 0.25f);
+    }
+  });
+}
+
+TEST_CASE("The interface knows which source set the value", "[integration][inlet_sources]")
+{
+  run([](Piece& p) {
+    auto& a = p.cable(*p.a);
+    auto& b = p.cable(*p.b);
+    p.address();
+    p.scenes({{"Verse", 0.25f}});
+    Player play{p};
+    const auto& ctx = *Execution::runningContext(p.ctx());
+    auto& port = *ctx.setup.inlets.at(&p.in()).second;
+    CHECK(!port.watcher);
+
+    const Process::Cable* cables[]{&a, &b};
+    ossia::inlet_watch::state s;
+    {
+      Execution::SourcesWatch watch{p.in(), ctx, cables};
+      REQUIRE(watch.valid());
+      play.tick();
+      CHECK(!watch.read(s));
+
+      play.sent = {{p.b, 0.5f}};
+      play.tick();
+      REQUIRE(watch.read(s));
+      CHECK(s.current == 1);
+      CHECK(s.sources[1].value == ossia::value{0.5f});
+      CHECK(!s.sources[0].any);
+
+      play.push(0.75f);
+      play.tick();
+      REQUIRE(watch.read(s));
+      CHECK(s.current == 2);
+      CHECK(s.sources[2].value == ossia::value{0.75f});
+
+      play.launch("Verse");
+      play.play.commands();
+      play.tick();
+      REQUIRE(watch.read(s));
+      CHECK(s.current == 3);
+      CHECK(s.sources[3].value == ossia::value{0.25f});
+      CHECK(s.sources[1].value == ossia::value{0.5f});
+      CHECK(port.watcher);
+    }
+    play.play.commands();
+    CHECK(!port.watcher);
   });
 }
 
@@ -288,6 +426,62 @@ TEST_CASE("The inspector shows no value once the process has stopped", "[integra
     CHECK(marked(true));
     p.sink->setExecuting(false);
     CHECK(marked(false));
+  });
+}
+
+TEST_CASE("What is off is undone, saved and copied", "[integration][inlet_sources]")
+{
+  run([](Piece& p) {
+    auto& c = p.cable(*p.a);
+    p.address();
+    p.scenes({{"Verse", 0.25f}});
+    auto off = *p.in().sceneFollow();
+    off.enabled = false;
+
+    const auto before = p.json();
+    const int n = p.doc->commandStack().currentIndex();
+    p.submit<Process::SetCableEnabled>(c, false);
+    p.submit<Process::SetAddressEnabled>(p.in(), false);
+    p.submit<Process::SetSceneFollow>(p.in(), off);
+    CHECK(p.doc->commandStack().currentIndex() == n + 3);
+    CHECK(!c.enabled());
+    CHECK(p.in().addressUse() == AddressUse::Off);
+    CHECK(!p.in().sceneFollow());
+    CHECK(p.in().savedSceneFollow()->values.size() == 1);
+    const auto after = p.json();
+    CHECK(before != after);
+    for(int i = 0; i < 3; i++)
+      p.undo();
+    CHECK(p.json() == before);
+    for(int i = 0; i < 3; i++)
+      p.redo();
+    CHECK(p.json() == after);
+
+    // From the same data as copies, templates and presets of a process
+    Process::ControlInlet copy{QStringLiteral("other"), Id<Process::Port>{1}, nullptr};
+    copy.loadData(p.in().saveData());
+    CHECK(copy.addressUse() == AddressUse::Off);
+    REQUIRE(copy.savedSceneFollow());
+    CHECK(!copy.savedSceneFollow()->enabled);
+    CHECK(!c.toCableData().enabled);
+
+    const auto check = [&](score::Document* doc) {
+      REQUIRE(doc);
+      auto& m = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+      REQUIRE(m.cables.size() == 1);
+      CHECK(!m.cables.begin()->enabled());
+      auto sink = m.cables.begin()->sink().try_find(doc->context());
+      REQUIRE(sink);
+      CHECK(sink->addressUse() == AddressUse::Off);
+      REQUIRE(sink->savedSceneFollow());
+      CHECK(!sink->savedSceneFollow()->enabled);
+    };
+    auto& delegate = *p.app.interfaces<score::DocumentDelegateList>().begin();
+    check(p.app.docManager.loadDocument(
+        p.app, QStringLiteral("json"), after, JSONObject::type(), delegate));
+    check(p.app.docManager.loadDocument(
+        p.app, QStringLiteral("binary"), p.doc->saveAsByteArray(), DataStream::type(),
+        delegate));
   });
 }
 

@@ -221,7 +221,8 @@ public:
 
     syncEnabled();
 
-    if(m_enabled)
+    // An outlet that forwards looks for its node among all there is inside
+    if(m_enabled && (outlet_p->nodeId >= 0 || ++m_ticks % 8 == 0))
       m_rhiWidget->setProducer(outlet_p->graphicsPort());
   }
 
@@ -231,8 +232,9 @@ private:
   QPointer<const TextureOutlet> outlet_p;
   QPointer<GfxContext> m_ctx;
   RhiPreviewWidget* m_rhiWidget{};
-  bool m_enabled{};
   int m_timer{};
+  uint32_t m_ticks{};
+  bool m_enabled{};
 };
 
 TextureInlet::~TextureInlet() { }

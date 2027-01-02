@@ -51,6 +51,7 @@ class BackgroundRenderer;
 class QToolBar;
 namespace Scenario
 {
+class SceneLaunchBar;
 class VerticalMinimap;
 class OverviewButton;
 class AddressBarWidget;
@@ -208,6 +209,8 @@ public:
   void showRulers(bool);
   //! The column of the timeline's tools, on the left of the score
   QToolBar& timelineTools() { return *m_tools; }
+  //! Over the nodes of an interval
+  SceneLaunchBar& sceneBar() { return *m_sceneBar; }
   //! Below them, in the timeline and the nodes
   QToolBar& zoomTools() { return *m_zoom; }
   //! Widgets above and beside the view, for the full view of a process;
@@ -257,6 +260,7 @@ private:
   QPointer<QWidget> m_fullViewTop;
   QPointer<QWidget> m_fullViewSide;
   QVBoxLayout* m_mainColumn{};
+  SceneLaunchBar* m_sceneBar{};
   QHBoxLayout* m_viewRow{};
   // Owned by the scene, not by value. m_scene is a QObject child of m_widget,
   // so ~QWidget destroys it -- and QGraphicsScene::clear() deletes its

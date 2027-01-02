@@ -335,4 +335,17 @@ void MusicalGrid::compute(
   changed();
 }
 
+QString positionText(const IntervalModel& interval, const TimeVal& date)
+{
+  const auto metrics = closestParentWithMusicalMetrics(&interval);
+  if(!metrics.parent || metrics.parent->timeSignatureMap().empty())
+    return QObject::tr("%1 s").arg(date.sec(), 0, 'f', 2);
+  const auto& measures = metrics.parent->timeSignatureMap();
+  std::vector<int32_t> bars;
+  countBarsAtSignatures(measures, bars);
+  const auto t = timeToMetrics(measures, bars, date + metrics.delta);
+  const auto text = QStringLiteral("%1.%2").arg(t.bars + 1).arg(t.quarters + 1);
+  return t.semiquavers > 0 ? QStringLiteral("%1.%2").arg(text).arg(t.semiquavers + 1)
+                           : text;
+}
 }
