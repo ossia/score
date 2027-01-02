@@ -12,6 +12,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationProcessMetadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationView.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationThumbnail.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationExecution.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/ValueTakeDrop.hpp"
 
@@ -20,6 +21,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientMetadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientExecution.hpp"
+
 
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/Commands/AutomationCommandFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Automation/Commands/ChangeAddress.hpp"
@@ -36,6 +38,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_automation.hpp"
 )
 set(SRCS
+"${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationThumbnail.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/AutomationSerialization.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/ValueTakeDrop.cpp"
 
@@ -47,6 +50,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientPresenter.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientView.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Color/GradientExecution.cpp"
+
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/Commands/InitAutomation.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Automation/Commands/ChangeAddress.cpp"

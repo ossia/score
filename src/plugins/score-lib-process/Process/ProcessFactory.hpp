@@ -13,6 +13,7 @@ class QGraphicsItem;
 class QPainter;
 class QRectF;
 class QObject;
+class QMimeData;
 struct VisitorVariant;
 namespace score
 {
@@ -147,6 +148,12 @@ public:
   virtual FullViewWidgets makeFullViewWidgets(
       Process::ProcessModel&, const Process::Context& context,
       Process::LayerPresenter& fullView) const;
+
+  //! What is dropped on a node of the process and not taken by its layer. When
+  //! this is false, the default, the process is replaced by what is dropped.
+  virtual bool dropOnNode(
+      const Process::ProcessModel&, const QMimeData& mime,
+      const score::DocumentContext& ctx) const;
 
   virtual HeaderDelegate* makeHeaderDelegate(
       const ProcessModel& model, const Process::Context& ctx,

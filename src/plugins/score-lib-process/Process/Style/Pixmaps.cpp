@@ -1,12 +1,19 @@
+#include <Process/LiveTake.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/model/Skin.hpp>
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QEvent>
+#include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
+#include <QToolButton>
+
+#include <utility>
 
 namespace Process
 {
@@ -85,6 +92,21 @@ struct CyanTint
 };
 }
 
+//! In the middle of the place of an icon
+static QPixmap headerIcon(const QPixmap& icon)
+{
+  const double dpr = icon.devicePixelRatio();
+  QPixmap res{(QSizeF{headerIconSize, headerIconSize} * dpr).toSize()};
+  res.setDevicePixelRatio(dpr);
+  res.fill(Qt::transparent);
+  const auto size = icon.deviceIndependentSize();
+  QPainter p{&res};
+  p.drawPixmap(
+      QPointF{(headerIconSize - size.width()) / 2., (headerIconSize - size.height()) / 2.},
+      icon);
+  return res;
+}
+
 QColor iconColor(IconState state, const QColor& ground) noexcept
 {
   const auto& pixmaps = Pixmaps::instance();
@@ -96,6 +118,69 @@ QColor addColor(const QColor& ground) noexcept
   return score::readable(Pixmaps::instance().plus, ground, 2.);
 }
 
+namespace
+{
+class AddButtonLook final : public QObject
+{
+public:
+  explicit AddButtonLook(QAbstractButton& button)
+      : QObject{&button}
+      , m_button{button}
+      , m_named{button.text().startsWith(QStringLiteral("+ "))}
+  {
+    if(m_named)
+    {
+      button.setAccessibleName(button.text());
+      button.setText(button.text().mid(2));
+      if(auto tool = qobject_cast<QToolButton*>(&button))
+        tool->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    }
+    connect(&score::Skin::instance(), &score::Skin::changed, this, [this] { apply(); });
+    button.installEventFilter(this);
+    apply();
+  }
+
+private:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if(event->type() == QEvent::Enter || event->type() == QEvent::Leave)
+    {
+      m_hovered = event->type() == QEvent::Enter;
+      apply();
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+  void apply()
+  {
+    const auto base = QApplication::palette();
+    const auto color = addColor(base.color(QPalette::Window));
+    auto palette = m_button.palette();
+    for(auto group : {QPalette::Active, QPalette::Inactive})
+      for(auto role : {QPalette::ButtonText, QPalette::WindowText})
+        palette.setColor(
+            group, role, !m_named || m_hovered ? color : base.color(group, role));
+    m_button.setPalette(palette);
+    if(!m_named)
+      return;
+
+    // That of the grids, which has its own margin
+    const auto plus = score::inked(Pixmaps::instance().add, color);
+    m_button.setIconSize(plus.deviceIndependentSize().toSize());
+    m_button.setIcon(QIcon{plus});
+  }
+
+  QAbstractButton& m_button;
+  const bool m_named;
+  bool m_hovered{};
+};
+}
+
+void showAsAdd(QAbstractButton& button)
+{
+  new AddButtonLook{button};
+}
+
 Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()
@@ -103,17 +188,26 @@ void Pixmaps::reloadIcons()
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 
-  full_view_off = score::get_pixmap(":/icons/full_view.png");
-  full_view_on = score::get_pixmap(":/icons/full_view.png");
+  full_view = score::get_pixmap(":/icons/full_view.png");
+  full_view_off = score::get_pixmap(":/icons/full_view_off.png");
+  full_view_on = score::get_pixmap(":/icons/full_view_on.png");
 
-  leave_full_view_off = score::get_pixmap(":/icons/leave_full_view.png");
-  leave_full_view_on = score::get_pixmap(":/icons/leave_full_view.png");
+  // The arrow of the document's header, in the place of the button above
+  const auto centred = [this](const QPixmap& arrow) {
+    QPixmap res{full_view_on.size()};
+    res.setDevicePixelRatio(full_view_on.devicePixelRatio());
+    res.fill(Qt::transparent);
+    const auto room = res.deviceIndependentSize() - arrow.deviceIndependentSize();
+    QPainter{&res}.drawPixmap(QPointF{room.width() / 2., room.height() / 2.}, arrow);
+    return res;
+  };
+  leave_full_view_off = centred(score::get_pixmap(":/icons/arrow_left_off.png"));
+  leave_full_view_on = centred(score::get_pixmap(":/icons/arrow_left_on.png"));
 
   show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
   show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
 
-  preset_off = score::get_pixmap(":/icons/process_preset_icon.png");
-  preset_on = score::get_pixmap(":/icons/process_preset_icon.png");
+  preset = score::get_pixmap(":/icons/process_preset_icon.png");
 
   record_off = score::get_pixmap(":/icons/process_record_off.png");
   record_on = score::get_pixmap(":/icons/process_record_on.png");
@@ -150,8 +244,8 @@ void Pixmaps::reloadIcons()
 
   const CyanTint tint;
   for(QPixmap* pix :
-      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
-       &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
+      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset,
+       &full_view, &close_off, &close_on, &unroll_small, &roll_small})
     *pix = tint(*pix);
 
   on = tint.on();

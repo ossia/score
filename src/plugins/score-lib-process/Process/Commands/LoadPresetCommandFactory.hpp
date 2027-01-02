@@ -3,6 +3,7 @@
 
 #include <score/command/Command.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/model/path/ObjectPath.hpp>
 #include <score/plugins/Interface.hpp>
 #include <score/plugins/InterfaceList.hpp>
 #include <score/tools/Unused.hpp>
@@ -10,6 +11,10 @@
 #include <ossia/network/value/value.hpp>
 
 #include <score_lib_process_export.h>
+
+#include <memory>
+#include <string_view>
+#include <vector>
 
 namespace Process
 {
@@ -28,6 +33,20 @@ public:
       const Process::ProcessModel& obj, Process::Preset newval,
       const score::DocumentContext& ctx) const
       = 0;
+
+  //! The preset of what has content in time, loaded as a part of the one of its
+  //! host, which sees to all the cables. What is the same is left alone.
+  struct Content
+  {
+    std::unique_ptr<score::Command> command;
+    //! What goes away, or is made again
+    std::vector<ObjectPath> replaced;
+  };
+  //! In the saved process, what this content is. None: there is no such command.
+  virtual std::vector<std::string_view> contentKeys() const;
+  virtual Content makeContent(
+      const Process::ProcessModel& obj, const Process::Preset& preset,
+      const score::DocumentContext& ctx) const;
 };
 
 class SCORE_LIB_PROCESS_EXPORT LoadPresetCommandFactoryList final

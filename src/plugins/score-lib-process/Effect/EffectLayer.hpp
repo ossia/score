@@ -8,6 +8,8 @@ class QAction;
 namespace score
 {
 class QGraphicsDraggablePixmap;
+class QGraphicsPixmapButton;
+class QGraphicsPixmapToggle;
 }
 class QMenu;
 namespace Process
@@ -51,6 +53,9 @@ public:
 protected:
   Process::EffectLayerView* m_view{};
 };
+
+SCORE_LIB_PROCESS_EXPORT
+score::QGraphicsPixmapToggle* makeFoldButton(QGraphicsItem* parent);
 
 SCORE_LIB_PROCESS_EXPORT
 QGraphicsItem* makeScriptButton(
@@ -105,6 +110,15 @@ SCORE_LIB_PROCESS_EXPORT
 QGraphicsItem* makeFullViewButton(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
     QGraphicsItem* parent);
+
+//! Whether the process can be shown alone in the main view
+SCORE_LIB_PROCESS_EXPORT
+bool hasFullView(
+    const Process::ProcessModel& proc, const score::DocumentContext& ctx) noexcept;
+
+//! See FullViewIcon
+SCORE_LIB_PROCESS_EXPORT
+score::QGraphicsPixmapButton* makeFullViewButton(QGraphicsItem* parent);
 
 //! In the full view of a process, goes back to what holds it.
 SCORE_LIB_PROCESS_EXPORT

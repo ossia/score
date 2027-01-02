@@ -112,6 +112,9 @@ static double minPortWidth()
   return 20.;
 }
 
+static constexpr double name_gap = 4.;
+static constexpr double name_top = 2.;
+
 DefaultHeaderDelegate::DefaultHeaderDelegate(
     const Process::ProcessModel& m, const Process::Context& doc)
     : HeaderDelegate{m, doc}

@@ -296,11 +296,14 @@ void StateView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 
     if(!r.empty())
     {
-      QDrag d{this};
+      const QPointer self{this};
+      auto d = new QDrag{qApp->activeWindow()};
       auto m = new QMimeData;
       m->setData(score::mime::scenariodata(), r.toByteArray());
-      d.setMimeData(m);
-      d.exec();
+      d->setMimeData(m);
+      d->exec();
+      if(!self)
+        return;
     }
   }
   if(m_moving

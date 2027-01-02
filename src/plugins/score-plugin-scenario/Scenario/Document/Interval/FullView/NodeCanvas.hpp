@@ -1,10 +1,12 @@
 #pragma once
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QRectF>
 
 #include <score_plugin_scenario_export.h>
 
+#include <array>
 #include <vector>
 
 class IdentifiedObjectAbstract;
@@ -67,6 +69,9 @@ public:
   //! Moves the nodes by `delta` (scene units), as dragging the background does.
   void panBy(QPointF delta);
 
+  //! What the nodes draw
+  QRectF nodesRect() const noexcept;
+  //! The same with some room around it, or around the origin without a node
   QRectF enclosingRect() const noexcept;
   NodeGeometry nodeGeometry() const;
   //! Where to put what is pasted, in nodeContainer() coordinates: at `scenePos`
@@ -74,6 +79,9 @@ public:
   QPointF pastePosition(QPointF scenePos) const;
   //! The middle of what the view shows, in the coordinates of the nodes
   QPointF viewCenter() const;
+
+  //! False where the zoom is offered elsewhere (the document's tool column)
+  virtual void setZoomControlsVisible(bool visible) = 0;
 
   //! Asks which process to add, and adds it with its node at `nodePos`
   //! (nodeContainer() coordinates).
@@ -94,6 +102,10 @@ protected:
   virtual QRectF visibleRect() const { return shownRect(); }
   //! What stays in place when the canvas is resized
   virtual QPointF viewportCenter() const = 0;
+  //! The center to show when `center` is asked for
+  virtual QPointF inSight(QPointF center) const { return center; }
+  //! What the zoom buttons hide of the width when the nodes are fitted
+  virtual double toolsWidth() const noexcept { return 0.; }
   //! The user moved or zoomed: the canvas stops following its nodes
   virtual void userMoved() { }
   //! After any change of position or zoom

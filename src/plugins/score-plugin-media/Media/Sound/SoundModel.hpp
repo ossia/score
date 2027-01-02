@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+#include <memory>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/MediaRange.hpp>
@@ -172,6 +174,8 @@ private:
 
   QString m_userFilePath{};
   std::shared_ptr<AudioFile> m_file;
+  //! Where the file was not found: loaded once it is there
+  score::MissingFile m_missing;
   int m_upmixChannels{};
   int m_startChannel{};
   ossia::audio_stretch_mode m_mode{};

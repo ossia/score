@@ -20,6 +20,7 @@
 #include <Media/Sound/QImagePool.hpp>
 #include <Media/Sound/SoundComponent.hpp>
 #include <Media/Sound/SoundFactory.hpp>
+#include <Media/Sound/SoundThumbnail.hpp>
 #include <Media/Sound/SoundLibraryHandler.hpp>
 #include <Media/Step/Executor.hpp>
 #include <Media/Step/Factory.hpp>
@@ -115,6 +116,7 @@ std::vector<score::InterfaceBase*> score_plugin_media::factories(
          Media::Merger::InspectorFactory>,
       FW<Process::LayerFactory, Media::Sound::LayerFactory, Media::Metro::LayerFactory,
          Media::Step::LayerFactory>,
+      FW<Process::ThumbnailPainter, Media::Sound::ThumbnailPainter>,
       FW<Library::LibraryInterface, Media::Sound::LibraryHandler>,
 
       FW<Execution::ProcessComponentFactory, Execution::SoundComponentFactory,

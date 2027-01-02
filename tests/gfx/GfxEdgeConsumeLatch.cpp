@@ -2,7 +2,7 @@
 //
 // GfxContext::updateGraph runs two channels: node COMMANDS (run_commands,
 // which sets m_fullRebuildThisFrame when a command forced a full rebuild) and
-// the EDGE set (edges_changed + new_edges, consumed later in the same call).
+// the EDGE set (the published connections, consumed later in the same call).
 // When a full rebuild runs in a frame with NO edge change pending, the flag
 // must be cleared right after run_commands. If it latched, the next edge
 // publication -- however small -- would be downgraded into another full

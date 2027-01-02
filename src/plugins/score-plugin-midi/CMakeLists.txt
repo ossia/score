@@ -16,6 +16,7 @@ set(HEADER_FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiProcessMetadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiProcess.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiFactory.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiThumbnail.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiNote.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiBarGrid.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiPresenter.hpp"
@@ -49,6 +50,7 @@ set(HEADER_FILES
   )
 
 set(SOURCE_FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiThumbnail.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/AddNote.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/RemoveNotes.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/MoveNotes.cpp"

@@ -800,5 +800,11 @@ TEST_CASE("Each choice of a quantization has its sign", "[inspector][quantizatio
     CHECK(ink(none) < ink(beat));
     CHECK(ink(beat) < ink(bar));
     CHECK(bar == bars);
+
+    const score::QuantificationWidget list;
+    const auto choices = score::QuantificationWidget::choices();
+    REQUIRE(list.count() == int(choices.size()));
+    for(int i = 0; i < list.count(); i++)
+      CHECK(list.itemIcon(i).isNull() == (choices[i].second < 0.));
   });
 }

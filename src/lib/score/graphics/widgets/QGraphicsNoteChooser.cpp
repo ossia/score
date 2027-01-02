@@ -1,4 +1,5 @@
 #include <score/graphics/InfiniteScroller.hpp>
+#include <score/graphics/TextInBox.hpp>
 #include <score/graphics/widgets/QGraphicsNoteChooser.hpp>
 #include <score/model/Skin.hpp>
 
@@ -164,10 +165,15 @@ bool QGraphicsNoteChooser::sceneEvent(QEvent* event)
   return QGraphicsItem::sceneEvent(event);
 }
 
-static QString noteText(int n)
+QString noteName(int n)
 {
   static constexpr QStringView lit[12]{u"C",  u"C#", u"D",  u"D#", u"E",  u"F",
                                        u"F#", u"G",  u"G#", u"A",  u"A#", u"B"};
+  return QString{"%1%2"}.arg(lit[n % 12]).arg(n / 12 - 1);
+}
+
+static QString noteText(int n)
+{
   switch(n)
   {
     case -1:
@@ -175,7 +181,7 @@ static QString noteText(int n)
     case -2:
       return "SL";
     default:
-      return QString{"%1%2"}.arg(lit[n % 12]).arg(n / 12 - 1);
+      return noteName(n);
   }
 }
 

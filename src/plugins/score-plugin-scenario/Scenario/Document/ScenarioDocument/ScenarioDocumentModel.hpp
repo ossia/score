@@ -54,7 +54,7 @@ public:
   void serialize(const VisitorVariant&) const override;
   void close() override;
 
-  score::EntityMap<Process::Cable> cables;
+  score::EntityMap<Process::Cable, true> cables;
 
   //! At the end, or at the given place.
   void addBus(const IntervalModel*, int index = -1);

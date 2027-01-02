@@ -41,6 +41,10 @@ namespace Process
 {
 class MiniLayer;
 }
+namespace Dataflow
+{
+class HostPresenter;
+}
 namespace Scenario
 {
 class DisplayedElementsPresenter;
@@ -89,6 +93,9 @@ public:
   // double height() const;
   ZoomRatio zoomRatio() const noexcept;
 
+  //! What the edit actions are for: the layer that has the keyboard, or else the
+  //! focus of the document.
+  Process::LayerPresenter* editedLayer() const noexcept;
   void selectAll();
   void deselectAll();
   void selectTop();
@@ -224,6 +231,9 @@ private:
 
   void on_addProcessFromLibrary(const Library::ProcessData& dat);
   void on_addPresetFromLibrary(const Process::Preset& dat);
+  //! Scrolls to what this adds to the interval shown.
+  template <typename F>
+  void addInSight(F&& add);
   //! Asks for a process to add where the user is: in the node view, under
   //! the mouse; in the timeline, in the selected box, else in a new box under
   //! the mouse in a scenario, else in the box shown.
@@ -297,11 +307,15 @@ private:
   //! Timeline | Nodes for an interval; what it is for a process shown alone
   void updateViewSelector();
   //! Escape cancels what is under way in the view, else what is selected;
-  //! with neither, it leaves the process shown alone.
+  //! with neither, it leaves the process shown alone, or the sub-interval.
   void on_escape();
+  //! The graph in which what is added goes when nothing in it is selected
+  Dataflow::HostPresenter* graphToAddIn() const;
   Process::MiniLayer* m_miniLayer{};
 
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
+  //! The processes whose elements are selected
+  std::vector<QPointer<Process::ProcessModel>> m_selectedIn;
   //! The buttons of the document toolbars in the header, with the views
   //! (score::shownInViews) each one applies to
   std::vector<std::pair<QPointer<QWidget>, unsigned>> m_headerTools;

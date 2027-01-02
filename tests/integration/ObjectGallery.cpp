@@ -40,6 +40,7 @@
 
 #include <QTimer>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/thread.hpp>
 
 // Engine::ApplicationPlugin::execution().play_interval() is private; the gfx
@@ -297,6 +298,10 @@ void run_render_check(const QString& object, int seconds, const QString& grab)
   int textured = 0;
   for(auto outlet : itv.findChildren<Gfx::TextureOutlet*>())
   {
+    // A process can keep ports that it only offers once something uses them
+    const auto proc = Process::parentProcess(outlet);
+    if(!proc || !ossia::contains(proc->outlets(), outlet))
+      continue;
     outlet->setAddress(State::AddressAccessor{{{"window"}, {}}});
     ++textured;
   }

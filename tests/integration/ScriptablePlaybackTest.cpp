@@ -1297,12 +1297,14 @@ TEST_CASE(
     Playback play{*f.doc};
     auto& node = *play.plug.baseScenario()->endState().node();
     CHECK(node.data.size() == 0);
+    CHECK(node.inlets.empty());
 
     CommandDispatcher<>{f.ctx().commandStack}.submit<Process::SetProcessScriptable>(
         *f.proc, true);
     process_events();
     play.run();
-    CHECK(node.data.size() == 1);
+    CHECK(node.data.size() == 0);
+    CHECK(node.inlets.size() == 1);
     play.stop();
   });
 }

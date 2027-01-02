@@ -58,7 +58,7 @@ public:
    */
   void recenterRelativeToView();
   //! The document's main node view has them beside it, in the tool column
-  void setZoomControlsVisible(bool visible);
+  void setZoomControlsVisible(bool visible) override;
   //! Pans, and zooms out if needed, so that the node is in the visible part,
   //! and keeps it there while it is laid out; the canvas stops following all
   //! of its nodes, as after a pan by the user.
@@ -152,6 +152,11 @@ private:
   //! does anything in the view: a new node settles on its size on its own,
   //! but a node or slot the user resizes must stay under the cursor.
   bool m_autoCenter{false};
+  //! The scale is the one that shows all the nodes, not one of the document
+  bool m_fitted{false};
+  //! In a slot, until the user pans or zooms: a saved viewport was chosen for
+  //! another width of the view.
+  bool m_keepInSight{false};
   //! The node last added while the canvas was pinned: kept in view while its
   //! content is laid out, until the user does anything in the view.
   QPointer<Process::NodeItem> m_nodeToShow;

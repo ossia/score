@@ -374,6 +374,20 @@ score_add_test(test_integration_process_full_view
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js score_plugin_automation
           score_plugin_midi score_plugin_library)
 target_link_libraries(test_integration_process_full_view PRIVATE ${QT_PREFIX}::GuiPrivate)
+if(TARGET score_plugin_nodal AND TARGET score_plugin_fx)
+  target_link_libraries(
+    test_integration_process_full_view PRIVATE score_plugin_nodal score_plugin_fx)
+  target_compile_definitions(
+    test_integration_process_full_view PRIVATE SCORE_TEST_HAS_FX)
+endif()
+
+set(_effect_sequencer_plugins)
+if(TARGET score_plugin_faust)
+  set(_effect_sequencer_plugins score_plugin_faust)
+endif()
+if(TARGET score_plugin_gfx)
+  list(APPEND _effect_sequencer_plugins score_plugin_gfx)
+endif()
 
 set(_js_definitions)
 if(TARGET score_plugin_js)
@@ -1570,12 +1584,13 @@ score_add_test(test_regression_throwing_drop_handler
 # file is never also a sound file process), one question per extension in a
 # menu at the drop, cancelling does nothing; the registry's shared extensions
 # are all named.
-if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin_midi)
+if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin_midi
+   AND TARGET score_plugin_nodal)
   score_add_test(test_integration_drop_handler_choice
     SOURCES DropHandlerChoiceTest.cpp
     GUI
     PLUGINS score_lib_process score_plugin_scenario score_plugin_media score_plugin_gfx
-            score_plugin_midi
+            score_plugin_midi score_plugin_nodal
     LIBS avformat avcodec avutil)
 endif()
 
@@ -1703,6 +1718,11 @@ score_add_test(test_integration_nodal_slot_placement
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# What the inspector shows for a process never shows as a window of its own
+score_add_test(test_integration_inspector_no_window
+  SOURCES InspectorNoWindowTest.cpp
+  GUI
+  PLUGINS score_plugin_nodal score_plugin_scenario score_lib_process)
 # Beside the timeline, its overview scrolls it up and down
 score_add_test(test_integration_timeline_minimap
   SOURCES TimelineMinimapTest.cpp
@@ -2267,6 +2287,8 @@ score_add_test(test_integration_process_move_drop
   SOURCES ProcessMoveDropTest.cpp
   APP
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+target_link_libraries(
+  test_integration_process_move_drop PRIVATE ${QT_PREFIX}::GuiPrivate)
 score_add_test(test_integration_process_move_drop_gui
   SOURCES ProcessMoveDropGuiTest.cpp
   GUI
@@ -2276,6 +2298,11 @@ score_add_test(test_integration_magnetism_button
   SOURCES MagnetismButtonTest.cpp
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_engine)
+
+score_add_test(test_integration_empty_place
+  SOURCES EmptyPlaceTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi score_plugin_library)
 
 score_add_test(test_integration_snippet_drop
   SOURCES SnippetDropTest.cpp
@@ -2816,7 +2843,7 @@ score_add_test(test_integration_layer_menu
 score_add_test(test_integration_crash_restore
   SOURCES CrashRestoreTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_deviceexplorer score_lib_process)
 
 # Play from here while playing, and an interval's play button after it.
 if(TARGET score AND NOT EMSCRIPTEN)

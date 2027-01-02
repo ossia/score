@@ -5,7 +5,10 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
+#include <score/selection/SelectionDispatcher.hpp>
+
 #include <QApplication>
+#include <QPointer>
 
 namespace Scenario
 {

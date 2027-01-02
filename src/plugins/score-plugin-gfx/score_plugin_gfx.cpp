@@ -31,6 +31,7 @@
 #include <Gfx/Text/Process.hpp>
 #include <Gfx/TexturePort.hpp>
 #include <Gfx/TexturePortBackgroundRenderer.hpp>
+#include <Gfx/Thumbnails.hpp>
 #include <Gfx/VSA/Executor.hpp>
 #include <Gfx/VSA/Layer.hpp>
 #include <Gfx/VSA/Library.hpp>
@@ -155,6 +156,7 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::GeometryFilter::ProcessFactory, Gfx::Video::ProcessFactory,
          Gfx::Text::ProcessFactory, Gfx::Images::ProcessFactory, Gfx::Sink::ProcessFactory,
          Gfx::VSA::ProcessFactory, Gfx::CSF::ProcessFactory>,
+      FW<Process::ThumbnailPainter, Gfx::VideoThumbnailPainter, Gfx::ImagesThumbnailPainter>,
       FW<Process::LayerFactory, Gfx::Filter::LayerFactory,
          Gfx::GeometryFilter::LayerFactory, Gfx::Video::LayerFactory,
          Gfx::VSA::LayerFactory, Gfx::CSF::LayerFactory>,

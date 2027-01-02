@@ -18,6 +18,7 @@
 #include <Effect/EffectLayer.hpp>
 
 #include <score/graphics/GraphicsItem.hpp>
+#include <score/graphics/widgets/PixmapIconItem.hpp>
 #include <score/model/Skin.hpp>
 #include <score/model/path/PathSerialization.hpp>
 #include <score/widgets/CursorTheme.hpp>
@@ -36,6 +37,48 @@
 #include <wobjectimpl.h>
 namespace Scenario
 {
+namespace
+{
+//! What a slot is dragged by: its header has the mouse
+class SlotGrip final : public QGraphicsItem
+{
+public:
+  explicit SlotGrip(SlotHeader& header)
+      : QGraphicsItem{&header}
+      , m_header{header}
+  {
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(true);
+    setCursor(score::Skin::instance().cursor(Qt::CrossCursor));
+  }
+
+  QRectF boundingRect() const override
+  {
+    return {0., 0., Process::headerIconSize, Process::headerIconSize};
+  }
+
+  void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override
+  {
+    score::paintButtonTile(
+        *painter, boundingRect(), score::Skin::instance().WidgetPalette,
+        score::buttonTile(m_header, m_hovered && m_header.draggable()));
+    score::drawIcon(*painter, {}, Process::Pixmaps::instance().grip);
+  }
+
+private:
+  void hoverEnterEvent(QGraphicsSceneHoverEvent*) override { hover(true); }
+  void hoverLeaveEvent(QGraphicsSceneHoverEvent*) override { hover(false); }
+  void hover(bool b)
+  {
+    m_hovered = b;
+    update();
+  }
+
+  const SlotHeader& m_header;
+  bool m_hovered{};
+};
+}
+
 SlotHeader::SlotHeader(
     const IntervalPresenter& slotView, int slotIndex, QGraphicsItem* parent)
     : QGraphicsItem{parent}
@@ -43,6 +86,7 @@ SlotHeader::SlotHeader(
     , m_width{slotView.view()->boundingRect().width()}
     , m_slotIndex{slotIndex}
 {
+  this->setZValue(ZPos::Header);
   this->setToolTip(
       QObject::tr("Slot header\nDrag the symbol to move the slot elsewhere."));
   this->setCacheMode(QGraphicsItem::NoCache);
@@ -50,6 +94,8 @@ SlotHeader::SlotHeader(
   this->setFlag(ItemClipsToShape);
   this->setFlag(ItemClipsChildrenToShape);
   this->setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+  m_grip = new SlotGrip{*this};
+  m_grip->setVisible(m_width > 20);
 }
 
 int SlotHeader::slotIndex() const
@@ -71,32 +117,16 @@ void SlotHeader::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   painter->setRenderHint(QPainter::Antialiasing, false);
-  const auto& style = Process::Style::instance();
 
   auto& brush = m_presenter.model().metadata().getColor().getBrush().darker300.brush;
   painter->fillRect(QRectF{0., 0., m_width, headerHeight() - 1}, brush);
-  if(m_width > 20)
-  {
-    painter->setPen(style.SlotHeaderPen());
-    painter->setBrush(style.NoBrush());
-    // Grip
-    double r = 4.5;
-    double centerX = 9.;
-    const double centerY = 7.5;
-
-    painter->setRenderHint(QPainter::Antialiasing, false);
-    painter->drawLine(centerX - r, centerY + 0, centerX + r, centerY + 0);
-    painter->drawLine(centerX - r, centerY - 3, centerX + r, centerY - 3);
-    painter->drawLine(centerX - r, centerY + 3, centerX + r, centerY + 3);
-
-    painter->setRenderHint(QPainter::Antialiasing, true);
-  }
 }
 
 void SlotHeader::setWidth(qreal width)
 {
   prepareGeometryChange();
   m_width = width;
+  m_grip->setVisible(m_width > 20);
   update();
 }
 
@@ -106,6 +136,7 @@ void SlotHeader::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
   slot_header_drag.reset();
   slot_drag_moving = false;
+  update();
   m_presenter.selectedSlot(m_slotIndex);
 
   const auto xpos = event->pos().x();
@@ -235,6 +266,7 @@ void SlotHeader::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
   slot_header_drag.reset();
   slot_drag_moving = false;
   event->accept();
+  update();
 }
 
 void SlotHeader::hoverEnterEvent(QGraphicsSceneHoverEvent* event)

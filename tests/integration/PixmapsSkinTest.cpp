@@ -9,13 +9,19 @@
 #include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/SetIcons.hpp>
 
+#include <Process/LiveTake.hpp>
+#include <Process/Style/GridStyle.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+
+#include <QApplication>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -55,7 +61,7 @@ TEST_CASE("The header buttons' cyan follows the skin", "[integration][skin]")
     auto& skin = score::Skin::instance();
     // The opaque pixels of the preset button, the folder of a node's header
     const auto inks = [] {
-      const QImage img = Process::Pixmaps::instance().preset_off.toImage().convertToFormat(
+      const QImage img = Process::Pixmaps::instance().preset.toImage().convertToFormat(
           QImage::Format_ARGB32);
       std::vector<QColor> res;
       for(int y = 0; y < img.height(); y++)

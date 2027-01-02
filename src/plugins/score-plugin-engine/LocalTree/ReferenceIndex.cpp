@@ -37,7 +37,7 @@ namespace LocalTree
 namespace
 {
 template <typename F>
-void forEachAddress(QObject& referrer, F&& f)
+void forEachAddressOf(QObject& referrer, F&& f)
 {
   if(auto state = qobject_cast<Scenario::StateModel*>(&referrer))
   {
@@ -116,6 +116,19 @@ ReferenceIndex::ReferenceIndex(DocumentPlugin& tree)
 
 ReferenceIndex::~ReferenceIndex() = default;
 
+void ReferenceIndex::forEachAddress(
+    const QString& device, const std::function<void(const ::State::Address&)>& f) const
+{
+  const auto it = m_byDevice.find(device);
+  if(it == m_byDevice.end())
+    return;
+  for(const auto referrer : it->second)
+    if(const auto entry = m_entries.find(referrer); entry != m_entries.end())
+      for(const auto& ref : entry->second.refs)
+        if(ref.address.device == device)
+          f(ref.address);
+}
+
 void ReferenceIndex::add(QObject& referrer)
 {
   if(m_entries.find(&referrer) != m_entries.end())
@@ -176,7 +189,7 @@ void ReferenceIndex::update(QObject& referrer)
 
   const auto local = QString::fromStdString(m_tree.device().get_name());
   std::vector<::State::Address> misanchored;
-  forEachAddress(referrer, [&](const ::State::AddressAccessor& acc) {
+  forEachAddressOf(referrer, [&](const ::State::AddressAccessor& acc) {
     Ref ref{acc.address, nullptr, nullptr, bool(acc.address.anchor), acc.address.device == local};
     if(ref.anchored && ref.local)
       ref.target = acc.address.anchor->resolve(ctx);

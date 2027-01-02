@@ -712,7 +712,7 @@ TEST_CASE(
     QObject owner;
 
     auto json = [&](const Gfx::TextureInlet& port, auto&& edit) {
-      auto reader = score::marshall<JSONObject>(static_cast<const Process::Port&>(port));
+      auto reader = score::marshall<JSONObject>(static_cast<const Process::Inlet&>(port));
       const QByteArray bytes = reader.toByteArray();
       rapidjson::Document doc = readJson(bytes);
       REQUIRE(!doc.HasParseError());
@@ -722,7 +722,7 @@ TEST_CASE(
     };
     auto stream = [&](const Gfx::TextureInlet& port) {
       const QByteArray bytes
-          = score::marshall<DataStream>(static_cast<const Process::Port&>(port));
+          = score::marshall<DataStream>(static_cast<const Process::Inlet&>(port));
       return dynamic_cast<Gfx::TextureInlet*>(
           deserialize_interface(factories, DataStream::Deserializer{bytes}, &owner));
     };

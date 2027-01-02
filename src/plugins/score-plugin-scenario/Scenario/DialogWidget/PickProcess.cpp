@@ -2,6 +2,7 @@
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessList.hpp>
 
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -12,6 +13,8 @@
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/selection/SelectionStack.hpp>
 
@@ -71,6 +74,8 @@ Library::PortFilter portFilter(const Process::Port& port)
 {
   return {port.type(), qobject_cast<const Process::Outlet*>(&port) != nullptr};
 }
+
+AddsProcesses::~AddsProcesses() = default;
 
 Process::ProcessModel* addPickedProcess(
     Command::Macro& m, const IntervalModel& interval, const Library::PickedProcess& p,

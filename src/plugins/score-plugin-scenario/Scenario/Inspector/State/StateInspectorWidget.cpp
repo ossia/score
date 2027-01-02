@@ -18,7 +18,6 @@
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModelAlgorithms.hpp>
-#include <Scenario/Document/State/ItemModel/ValueItemDelegate.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
@@ -48,143 +47,14 @@
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/TextLabel.hpp>
 
-#include <QAbstractProxyModel>
 #include <QButtonGroup>
-#include <QHeaderView>
-#include <QListView>
 #include <QPushButton>
 #include <QStackedWidget>
-#include <QTableView>
 #include <QToolButton>
 #include <QWidget>
 
 namespace Scenario
 {
-class MessageListProxy final : public QAbstractProxyModel
-{
-
-public:
-  using QAbstractProxyModel::QAbstractProxyModel;
-  MessageItemModel* source() const
-  {
-    return static_cast<MessageItemModel*>(sourceModel());
-  }
-
-  void setSourceModel(QAbstractItemModel* model) override
-  {
-    beginResetModel();
-    if(auto* old = sourceModel())
-      old->disconnect(this);
-    QAbstractProxyModel::setSourceModel(model);
-    if(model)
-    {
-      // The messages only change all at once
-      connect(
-          model, &QAbstractItemModel::modelAboutToBeReset, this,
-          [this] { beginResetModel(); });
-      connect(
-          model, &QAbstractItemModel::modelReset, this, [this] { endResetModel(); });
-    }
-    endResetModel();
-  }
-
-  QModelIndex index(int row, int column, const QModelIndex& parent) const override
-  {
-    if(parent == QModelIndex{})
-    {
-      if(row >= (int)rowCount({}) || row < 0)
-        return {};
-
-      if(column >= 2 || column < 0)
-        return {};
-
-      if(!source())
-        return {};
-
-      if(auto obj = getNthChild(source()->rootNode(), row))
-        return createIndex(row, column, obj);
-    }
-    return {};
-  }
-
-  QModelIndex parent(const QModelIndex& child) const override { return {}; }
-
-  QVariant data(const QModelIndex& proxyIndex, int role = Qt::DisplayRole) const override
-  {
-    auto ptr = proxyIndex.internalPointer();
-    if(!ptr)
-      return {};
-    Process::MessageNode& msg = *static_cast<Process::MessageNode*>(ptr);
-
-    if(proxyIndex.column() == 0)
-    {
-      if(role == Qt::DisplayRole)
-      {
-        return Process::address(msg).toString();
-      }
-    }
-    else if(proxyIndex.column() == 1)
-    {
-      auto val = msg.value();
-      if(val)
-      {
-        return valueColumnData(msg, role);
-      }
-    }
-    return {};
-  }
-  int rowCount(const QModelIndex& parent) const override
-  {
-    if(parent == QModelIndex() && source())
-    {
-      return countNodes(source()->rootNode());
-    }
-    return 0;
-  }
-  int columnCount(const QModelIndex& parent) const override { return 2; }
-  QModelIndex mapToSource(const QModelIndex& proxyIndex) const override
-  {
-    auto idx = proxyIndex.internalPointer();
-    if(!idx)
-      return {};
-
-    auto ptr = static_cast<Process::MessageNode*>(idx);
-    auto parent = ptr->parent();
-    if(!parent)
-      return {};
-
-    return createIndex(parent->indexOfChild(ptr), proxyIndex.column(), ptr);
-  }
-  QModelIndex mapFromSource(const QModelIndex& sourceIndex) const override
-  {
-    auto idx = sourceIndex.internalPointer();
-    if(!idx)
-      return {};
-
-    auto ptr = static_cast<Process::MessageNode*>(idx);
-    auto parent = ptr->parent();
-    if(!parent)
-      return {};
-
-    if(!source())
-      return {};
-
-    auto row = getChildIndex(source()->rootNode(), ptr);
-    return createIndex(row, sourceIndex.column(), idx);
-  }
-
-  QVariant headerData(int section, Qt::Orientation orientation, int role) const override
-  {
-    if(orientation == Qt::Vertical)
-      return {};
-
-    if(role == Qt::DisplayRole)
-      return (section == 0) ? tr("Address") : tr("Value");
-    else
-      return QAbstractProxyModel::headerData(section, orientation, role);
-  }
-};
-
 StateInspectorWidget::StateInspectorWidget(
     const StateModel& object, const score::DocumentContext& doc, QWidget* parent)
     : Inspector::

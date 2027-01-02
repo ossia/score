@@ -16,6 +16,8 @@
 #include <score/model/path/ObjectIdentifier.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 
+#include <core/document/Document.hpp>
+#include <core/command/CommandStack.hpp>
 #include <QEnterEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>

@@ -152,6 +152,10 @@ public:
       const QMimeData& mime, const score::DocumentContext& ctx,
       const DropChooser& choose = {}, bool* cancelled = nullptr) const noexcept;
 
+  //! Whether getDrop has something to ask for these data. Files are only
+  //! looked at as candidates does.
+  bool canDrop(const QMimeData& mime, const score::DocumentContext& ctx) const noexcept;
+
   //! The handlers that would be asked for `path`, after supersession,
   //! ordered by handler key. No I/O beyond the handlers' accepts().
   std::vector<const ProcessDropHandler*>
