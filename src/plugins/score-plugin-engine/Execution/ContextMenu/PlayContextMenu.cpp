@@ -3,7 +3,10 @@
 #include "PlayContextMenu.hpp"
 
 #include <Process/LayerPresenter.hpp>
+
+#include <Automation/AutomationContextMenus.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
+#include <Messages/MessagesModel.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
@@ -30,6 +33,17 @@
 #include <QTimer>
 namespace Execution
 {
+static State::MessageList selectedContent(const Messages::ProcessModel& process)
+{
+  State::MessageList res;
+  const auto& messages = process.messages();
+  res.reserve(process.selectedMessages().size());
+  for(const auto i : process.selectedMessages())
+    if(ossia::valid_index(i, messages))
+      if(const auto lane = process.lane(messages[i].lane))
+        res.push_back(State::Message{lane->address, messages[i].value});
+  return res;
+}
 
 PlayContextMenu::PlayContextMenu(
     Engine::ApplicationPlugin& plug, const score::GUIApplicationContext& ctx)
@@ -61,6 +75,11 @@ PlayContextMenu::PlayContextMenu(
     }
   });
 
+  m_playMessages = new QAction{tr("Play (Messages)"), this};
+  connect(m_playMessages, &QAction::triggered, this, [this, &exec_signals] {
+    if(m_playedMessages)
+      exec_signals.playMessages(selectedContent(*m_playedMessages));
+  });
   con(exec_signals, &Scenario::ScenarioExecution::playMessages, this,
       [this](const State::MessageList& messages) {
     auto ctx = m_ctx.currentDocument();
@@ -189,16 +208,6 @@ PlayContextMenu::PlayContextMenu(
           &cst_to_play);
     }
   });
-
-  auto& exec_ctx = m_ctx.guiApplicationPlugin<ScenarioApplicationPlugin>().execution();
-  m_playFromHere = new QAction{tr("Play from here"), this};
-  connect(m_playFromHere, &QAction::triggered, this, [&]() {
-    const auto t = m_playFromHere->data().value<::TimeVal>();
-    if(m_playFromHereInterval)
-      exec_ctx.playIntervalAtDate(m_playFromHereInterval, t);
-    else
-      exec_ctx.playAtDate(t);
-  });
 }
 
 void PlayContextMenu::setupContextMenu(Process::LayerContextMenuManager& ctxm)
@@ -238,6 +247,16 @@ void PlayContextMenu::setupContextMenu(Process::LayerContextMenuManager& ctxm)
 
       stateSubmenu->addAction(m_playStates);
     }
+  });
+
+  ctxm.extensionMenu<ContextMenus::MessagesContextMenu>().functions.push_back(
+      [this](QMenu& menu, QPoint, QPointF, const Process::LayerContext& ctx) {
+    auto process = qobject_cast<const Messages::ProcessModel*>(&ctx.presenter.model());
+    if(!process || process->selectedMessages().empty())
+      return;
+    m_playedMessages = process;
+    menu.addSeparator();
+    menu.addAction(m_playMessages);
   });
 
   scenario_cm.functions.push_back(

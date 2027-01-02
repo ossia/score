@@ -8,6 +8,9 @@
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/detail/ssize.hpp>
 
+#include <utility>
+#include <vector>
+
 namespace ossia
 {
 class control_surface_node;
@@ -28,10 +31,14 @@ public:
   //! The range of the control goes to the ports of index i when it changes: the
   //! values sent are scaled from it to the one of the parameter
   void followDomain(Process::ControlInlet& inl, int i);
+  void updateAddresses();
 
   ~ProcessExecutorComponent();
 
 private:
+  //! By index in the node, with the id of the control: one that is removed
+  //! leaves its ports there
+  std::vector<std::pair<int32_t, State::AddressAccessor>> m_addresses;
   int m_currentIndex{};
 };
 using ProcessExecutorComponentFactory

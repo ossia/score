@@ -107,6 +107,7 @@ public:
 
 private:
   void initDevice(Device::DeviceInterface&);
+  void keepMissingDevice(const Device::DeviceSettings&, const std::exception&);
   //! Shows the nodes a device that builds its own tree has, and the explorer
   //! does not, e.g. those of a newer version than the document's
   void addBuiltNodes(Device::DeviceInterface&);

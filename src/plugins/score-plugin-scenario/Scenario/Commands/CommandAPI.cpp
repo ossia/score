@@ -510,13 +510,18 @@ void Macro::findAndReplace(
     objs.insert(cld.begin(), cld.end());
   }
 
+  // First, thus undone last: the processes write in the states around them when
+  // the addresses of their ports change.
+  for(auto* obj : objs)
+    if(auto state = qobject_cast<const StateModel*>(obj);
+       state && Scenario::usesAddresses(*state, m_oldAddress))
+      m.submit(new Command::RenameAddressesInState(*state, m_oldAddress, m_newAddress));
+
   for(auto* obj : objs)
   {
-    if(auto state = qobject_cast<const StateModel*>(obj))
-    {
-      m.submit(new Command::RenameAddressesInState(*state, m_oldAddress, m_newAddress));
-    }
-    else if(auto event = qobject_cast<EventModel*>(obj))
+    if(!Scenario::usesAddresses(*obj, m_oldAddress))
+      continue;
+    if(auto event = qobject_cast<EventModel*>(obj))
     {
       auto expr = event->condition();
       State::replaceAddress(expr, m_oldAddress, m_newAddress);

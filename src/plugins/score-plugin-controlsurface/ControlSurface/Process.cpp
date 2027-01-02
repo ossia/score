@@ -1,5 +1,7 @@
 #include "Process.hpp"
 
+#include "Commands.hpp"
+
 #include <State/ValueConversion.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -12,6 +14,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/serialization/MapSerialization.hpp>
+#include <score/tools/Bind.hpp>
 
 #include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
@@ -97,6 +100,64 @@ void Model::setupControl(Process::ControlInlet* ctl, const State::AddressAccesso
 
   inlets().push_back(ctl);
   controlAdded(ctl->id());
+  outputAddressesChanged();
+}
+
+void Model::setOutputAddresses(address_map addresses)
+{
+  for(const auto& [id, addr] : m_outputAddresses)
+    m_observer.unlisten(id);
+  m_outputAddresses = std::move(addresses);
+  for(const auto& [id, addr] : m_outputAddresses)
+    m_observer.listen(addr.address, id);
+  outputAddressesChanged();
+}
+
+void Model::forEachAddress(
+    const std::function<void(const State::AddressAccessor&)>& f) const
+{
+  for(const auto& [id, addr] : m_outputAddresses)
+    f(addr);
+}
+
+std::optional<Model::address_map>
+Model::mapped(const LocalTree::AddressMapping& map) const
+{
+  auto res = m_outputAddresses;
+  bool changed = false;
+  for(auto& [id, addr] : res)
+    if(auto next = map(addr);
+       next && (*next != addr || next->address.anchor != addr.address.anchor))
+    {
+      addr = std::move(*next);
+      changed = true;
+    }
+  if(!changed)
+    return std::nullopt;
+  return res;
+}
+
+void Model::mapAddresses(const LocalTree::AddressMapping& map)
+{
+  if(auto next = mapped(map))
+    setOutputAddresses(std::move(*next));
+}
+
+score::Command* Model::changeAddresses(const LocalTree::AddressMapping& map) const
+{
+  if(auto next = mapped(map))
+    return new ChangeControlAddresses{*this, std::move(*next)};
+  return nullptr;
+}
+
+QString Model::holderName() const
+{
+  return metadata().getName();
+}
+
+void Model::onAddressesChanged(QObject& receiver, std::function<void()> f)
+{
+  con(*this, &Model::outputAddressesChanged, &receiver, std::move(f));
 }
 
 void Model::addControl(
@@ -171,6 +232,7 @@ void Model::removeControl(const Id<Process::Port>& m_id)
   auto ptr = *it;
   inlets().erase(it);
   delete ptr;
+  outputAddressesChanged();
 }
 
 QString Model::prettyName() const noexcept
