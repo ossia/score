@@ -76,6 +76,8 @@ SCORE_DECLARE_ACTION(
 
 // Transport
 SCORE_DECLARE_ACTION(Play, "&Play", Scenario, Qt::Key_Space)
+SCORE_DECLARE_ACTION(
+    PlayWithoutTrigger, "Play Without the &Trigger", Scenario, QKeySequence{})
 SCORE_DECLARE_ACTION(PlayGlobal, "&Play Root", Scenario, QKeySequence("Shift+Space"))
 SCORE_DECLARE_ACTION(Stop, "&Stop", Scenario, Qt::Key_Return)
 SCORE_DECLARE_ACTION(GoToStart, "&Go to Start", Scenario, Qt::Key_Back)

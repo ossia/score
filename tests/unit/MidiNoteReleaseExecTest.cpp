@@ -4,6 +4,8 @@
 // device it writes to. Likewise for a port pointed at another device while a
 // note is held through it. Checked in a document played by the engine.
 
+#include "AllocCounter.hpp"
+
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ExecutionSetup.hpp>
 #include <Process/ProcessHost.hpp>
@@ -632,4 +634,69 @@ TEST_CASE(
       }
     }
   }
+}
+
+TEST_CASE(
+    "A second MIDI cable is connected without making its merge on the audio thread",
+    "[midi][exec][merge][alloc][app]")
+{
+  const auto allocations = [](bool prepared) {
+    int res = -1;
+    score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto* first = score::test::add_process(*doc, chord_uuid, {});
+      auto* second = score::test::add_process(*doc, chord_uuid, {});
+      auto* sink = score::test::add_process(*doc, chord_uuid, {});
+      REQUIRE((first && second && sink));
+
+      auto& model = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+      CommandDispatcher<> disp{doc->context().commandStack};
+      const auto connect = [&](int32_t id, Process::ProcessModel& from) {
+        disp.submit<Dataflow::CreateCable>(
+            model, Id<Process::Cable>{id}, Process::CableType::ImmediateGlutton,
+            *first_port<Process::MidiOutlet>(from.outlets()),
+            *first_port<Process::MidiInlet>(sink->inlets()));
+      };
+      connect(1, *first);
+
+      auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+      plug.reload(true, score::test::base_interval(*doc));
+      score::test::run_exec(plug);
+      REQUIRE(plug.baseScenario());
+      const auto& procs = plug.baseScenario()->baseInterval().processes();
+      const auto it = procs.find(sink->id());
+      REQUIRE(it != procs.end());
+      auto& in = static_cast<ossia::midi_inlet&>(midi_inlet(*it->second->node));
+      REQUIRE(in.sources.size() == 1);
+      if(prepared)
+        in.prepare_merge(4);
+
+      connect(2, *second);
+      QApplication::processEvents();
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      std::vector<Execution::ExecutionCommand> done(64);
+      std::size_t count = 0;
+      {
+        alloc_counter::scope s;
+        while(count < done.size()
+              && plug.context().executionQueue.try_dequeue(done[count]))
+          done[count++]();
+        res = s.allocations();
+      }
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+      CHECK(count < done.size());
+      CHECK(in.sources.size() == 2);
+      REQUIRE(in.merge);
+      CHECK(in.merge->sources.capacity() >= 3);
+
+      done.clear();
+      plug.clear();
+      QApplication::processEvents();
+    });
+    return res;
+  };
+  const int prepared = allocations(true);
+  REQUIRE(prepared >= 0);
+  CHECK(allocations(false) == prepared);
 }

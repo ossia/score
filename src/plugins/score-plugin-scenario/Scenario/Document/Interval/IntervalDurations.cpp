@@ -324,6 +324,8 @@ void DataStreamWriter::write(Scenario::IntervalDurations& durs)
   m_stream >> durs.m_defaultDuration >> durs.m_minDuration >> durs.m_maxDuration
       >> durs.m_guiDuration >> durs.m_speed >> durs.m_rigidity >> durs.m_isMinNull
       >> durs.m_isMaxInfinite;
+  if(!ossia::safe_isfinite(durs.m_speed))
+    durs.m_speed = 1.;
 }
 
 template <>
@@ -347,6 +349,8 @@ void JSONWriter::write(Scenario::IntervalDurations& durs)
   durs.m_maxDuration <<= obj[strings.MaxDuration];
 
   assign_with_default(durs.m_speed, obj.tryGet("Speed"), 1.0);
+  if(!ossia::safe_isfinite(durs.m_speed))
+    durs.m_speed = 1.;
   durs.m_rigidity = obj[strings.Rigidity].toBool();
   durs.m_isMinNull = obj[strings.MinNull].toBool();
   durs.m_isMaxInfinite = obj[strings.MaxInf].toBool();

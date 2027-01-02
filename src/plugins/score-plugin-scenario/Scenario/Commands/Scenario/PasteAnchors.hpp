@@ -30,6 +30,7 @@ struct CopiedPaths
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool copiedFromHere(const rapidjson::Value& copy, const score::DocumentContext& ctx);
 
+//! If remapCopiedAnchors() has something to do in what was copied
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool hasAnchors(const rapidjson::Value& copy);
 

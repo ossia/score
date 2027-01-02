@@ -49,8 +49,7 @@ MetadataWidget::MetadataWidget(
     if(m_metadata)
       colorChanged(color);
   });
-  m_nameField = new Inspector::CheckedField{m_nameLine};
-  rows.addRow(tr("Name"), m_color, m_nameField);
+  rows.addRow(tr("Name"), m_color, m_nameLine);
 
   m_labelLine = new QLineEdit;
   m_labelLine->setObjectName(QStringLiteral("ObjectLabel"));
@@ -74,11 +73,9 @@ MetadataWidget::MetadataWidget(
     if(text.isEmpty())
     {
       m_nameLine->setText(m_metadata->getName());
-      m_nameField->refuse(tr("An object always has a name."));
     }
     else
     {
-      m_nameField->accept();
       if(text != m_metadata->getName())
         scriptingNameChanged(text);
     }
@@ -116,7 +113,6 @@ void MetadataWidget::updateAsked()
 
 void MetadataWidget::showName()
 {
-  m_nameField->accept();
   if(const auto& name = m_metadata->getName(); m_nameLine->text() != name)
   {
     m_nameLine->setText(name);
@@ -136,7 +132,8 @@ void MetadataWidget::showLabel()
 
 void MetadataWidget::showComment()
 {
-  if(const auto& comment = m_metadata->getComment(); m_comments->toPlainText() != comment)
+  if(const auto& comment = m_metadata->getComment();
+     !m_comments->isEdited() && m_comments->toPlainText() != comment)
     m_comments->setPlainText(comment);
 }
 

@@ -2,6 +2,7 @@
 // transport (scripts, panels, the audio engine) ask for a play, a stop or a
 // seek from inside the notification of another one.
 
+#include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -22,6 +23,7 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <QAction>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -160,6 +162,60 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "what plays right after a stop is not reset by it",
+    "[integration][execution][transport]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    // The audio engine the application starts with is up: its start would
+    // stop what plays.
+    spin(1000);
+    auto& exec = execution(ctx);
+    auto& base = score::test::base_interval(*doc);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+
+    int whileStopped = 0, whilePlaying = 0;
+    QObject::connect(
+        &base, &Scenario::IntervalModel::executionEvent, &base,
+        [&](Scenario::IntervalExecutionEvent ev) {
+      if(ev == Scenario::IntervalExecutionEvent::Finished)
+        (plug.isPlaying() ? whilePlaying : whileStopped)++;
+    });
+    const auto play = [&] {
+      exec.request_play_global(true);
+      REQUIRE(spinUntil([&] { return isPlaying(*doc) && base.executing(); }));
+    };
+    const auto stop = [&] {
+      exec.request_stop();
+      REQUIRE(!isPlaying(*doc));
+    };
+
+    play();
+    stop();
+    play();
+    spin(200);
+    CHECK(whileStopped == 1);
+    CHECK(whilePlaying == 0);
+    CHECK(base.executing());
+
+    // Played by something else than the transport
+    stop();
+    plug.reload(true, base);
+    spin(200);
+    CHECK(whilePlaying == 0);
+    plug.clear();
+
+    play();
+    stop();
+    spin(200);
+    CHECK(whileStopped == 2);
+    CHECK_FALSE(base.executing());
+    QObject::disconnect(&base, &Scenario::IntervalModel::executionEvent, &base, nullptr);
+  });
+}
+
+TEST_CASE(
     "a stop asked while an event loop runs inside a transition waits for its end, once",
     "[integration][execution][transport]")
 {
@@ -278,6 +334,63 @@ TEST_CASE(
     CHECK(wholeDocument == 1);
     CHECK(first.executing());
     CHECK(second.executing());
+    exec.request_stop();
+    spin(300);
+  });
+}
+
+TEST_CASE(
+    "a queued play without the trigger is only for the clicked interval and start",
+    "[integration][execution][transport]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    spin(1000);
+    auto& exec = execution(ctx);
+    auto& first = addBox(*doc, 0.3);
+    auto& other = addBox(*doc, 0.6);
+    auto& start = Scenario::startTimeSync(first, scenarioOf(first));
+    start.setActive(true);
+    Scenario::startTimeSync(other, scenarioOf(other)).setActive(true);
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    presenter->setDisplayedInterval(&first);
+    auto& now = *ctx.actions.action<Actions::PlayWithoutTrigger>().action();
+    REQUIRE(now.isEnabled());
+
+    // A queued click must not skip the next interval's trigger.
+    now.trigger();
+    presenter->setDisplayedInterval(&other);
+    spin(200);
+    CHECK_FALSE(exec.has_execution());
+    presenter->setDisplayedInterval(&first);
+
+    // A stop before the queued start cancels it, even in the same scope.
+    now.trigger();
+    exec.request_stop();
+    spin(200);
+    CHECK_FALSE(exec.has_execution());
+
+    exec.request_play_local(true);
+    REQUIRE(spinUntil([&] { return start.awaitingTrigger(); }));
+    bool inside = false;
+    auto c = QObject::connect(&exec, &Execution::ExecutionController::playStopped, [&] {
+      now.trigger();
+      QCoreApplication::sendPostedEvents(&exec, QEvent::MetaCall);
+      inside = exec.has_execution();
+    });
+    exec.request_stop();
+    QObject::disconnect(c);
+    CHECK_FALSE(inside);
+    REQUIRE(spinUntil([&] { return first.duration.playPercentage() > 0.; }));
+    CHECK(exec.execution_interval() == &first);
+    exec.request_stop();
+    exec.request_play_local(true);
+    REQUIRE(spinUntil([&] { return start.awaitingTrigger(); }));
+    CHECK(first.duration.playPercentage() == 0.);
     exec.request_stop();
     spin(300);
   });

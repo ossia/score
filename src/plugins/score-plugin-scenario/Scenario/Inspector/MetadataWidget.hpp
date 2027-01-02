@@ -17,6 +17,7 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include <score_plugin_scenario_export.h>
 #include <verdigris>
 
 namespace score
@@ -30,7 +31,7 @@ class ColorButton;
 class CommentEdit;
 
 // TODO move me in Process
-class MetadataWidget final : public QWidget
+class SCORE_PLUGIN_SCENARIO_EXPORT MetadataWidget final : public QWidget
 {
   W_OBJECT(MetadataWidget)
 
@@ -56,7 +57,7 @@ public:
         m_commandDispatcher.submit(new ChangeElementLabel<T>{model, newLabel});
     });
 
-    connect(this, &MetadataWidget::commentsChanged, [&](const QString& newComments) {
+    connect(this, &MetadataWidget::commentsChanged, &model, [&](const QString& newComments) {
       if(newComments != model.metadata().getComment())
         m_commandDispatcher.submit(new ChangeElementComments<T>{model, newComments});
     });
@@ -80,12 +81,12 @@ public:
   void updateAsked();
 
 public:
-  void scriptingNameChanged(QString arg) W_SIGNAL(scriptingNameChanged, arg);
-  void labelChanged(QString arg) W_SIGNAL(labelChanged, arg);
-  void commentsChanged(QString arg) W_SIGNAL(commentsChanged, arg);
-  void colorChanged(score::ColorRef arg) W_SIGNAL(colorChanged, arg);
+  void scriptingNameChanged(QString arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptingNameChanged, arg);
+  void labelChanged(QString arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, labelChanged, arg);
+  void commentsChanged(QString arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, commentsChanged, arg);
+  void colorChanged(score::ColorRef arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, colorChanged, arg);
   void extendedMetadataChanged(const QVariantMap& arg)
-      W_SIGNAL(extendedMetadataChanged, arg);
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, extendedMetadataChanged, arg);
 
 private:
   void showName();
@@ -101,6 +102,5 @@ private:
   QLineEdit* m_labelLine{};
   CommentEdit* m_comments{};
   ColorButton* m_color{};
-  Inspector::CheckedField* m_nameField{};
 };
 }

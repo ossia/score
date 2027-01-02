@@ -23,6 +23,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::TimeSpinBox)
 namespace score
@@ -821,7 +822,7 @@ void TimeSpinBox::paintEvent(QPaintEvent* event)
   }
 }
 
-/* Speed goes from -1 to 5 */
+/* Speed goes from 0.01 to 5.01 */
 static constexpr double valueFromSpeed(double speed)
 {
   return (speed - 0.01) / 5.;
@@ -897,6 +898,7 @@ void SpeedSlider::mousePressEvent(QMouseEvent* ev)
   if(qGuiApp->keyboardModifiers() & Qt::CTRL)
   {
     setValue(valueFromSpeed(1.));
+    sliderReleased();
   }
   else
   {
@@ -915,6 +917,9 @@ void SpeedSlider::createPopup(QPoint pos)
   {
     w->setRange(20., 500.);
     w->setDecimals(1);
+    w->setSuffix(QStringLiteral(" BPM"));
+    w->setRange(
+        speedFromValue(0.) * ossia::root_tempo, speedFromValue(1.) * ossia::root_tempo);
     w->setValue(speed() * ossia::root_tempo);
 
     QObject::connect(
@@ -925,6 +930,7 @@ void SpeedSlider::createPopup(QPoint pos)
   {
     w->setRange(-1., 5.);
     w->setDecimals(2);
+    w->setRange(speedFromValue(0.), speedFromValue(1.));
     w->setValue(speed());
 
     QObject::connect(
@@ -935,6 +941,11 @@ void SpeedSlider::createPopup(QPoint pos)
   w->show();
   placeEditor(*w, *this, pos, Qt::Horizontal);
   QTimer::singleShot(5, w, [w] { w->setFocus(); });
+  QObject::connect(
+      w, &DoubleSpinboxWithEnter::editingFinished, this, [this, done = false]() mutable {
+    if(!std::exchange(done, true))
+      sliderReleased();
+  });
   QObject::connect(
       w, &DoubleSpinboxWithEnter::editingFinished, w, &QObject::deleteLater);
 }

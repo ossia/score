@@ -20,16 +20,21 @@
 #include <Scenario/Commands/Interval/SetMaxDuration.hpp>
 #include <Scenario/Commands/Interval/SetMinDuration.hpp>
 #include <Scenario/Commands/Interval/SetRigidity.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementLabel.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateState.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/Merge/MergeEvents.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Mapping/MappingModel.hpp>
@@ -61,12 +66,15 @@
 #include <QDoubleSpinBox>
 #include <QFocusEvent>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QStyle>
 #include <QStyleOptionSpinBox>
+#include <QTableView>
+#include <QTreeView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
@@ -110,6 +118,24 @@ score::InlineEdit* editTime(score::TimeSpinBox& time)
   auto* edit = time.findChild<score::InlineEdit*>();
   REQUIRE(edit);
   return edit;
+}
+
+//! Drags a time by its first number; the button is released by what this returns
+auto drag(score::TimeSpinBox& field, std::initializer_list<int> moves)
+{
+  const auto send = [&field, pos = QPointF{10., field.height() / 2.}](
+                        QEvent::Type type, double y, Qt::MouseButton b) {
+    const QPointF to = pos + QPointF{0., y};
+    QMouseEvent e{type, to, field.mapToGlobal(to), b, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&field, &e);
+  };
+  send(QEvent::MouseButtonPress, 0., Qt::LeftButton);
+  for(const int y : moves)
+    send(QEvent::MouseMove, y, Qt::NoButton);
+  return [send, last = *(moves.end() - 1)](int further = 0) {
+    send(QEvent::MouseButtonRelease, last + further, Qt::LeftButton);
+    score::test::settle(3);
+  };
 }
 
 //! A box from the start of the score, and its end
@@ -180,20 +206,6 @@ struct Fixture
         return b;
     FAIL("no check box " << text.toStdString());
     return nullptr;
-  }
-
-  //! What is written under a field that refused a value: nothing when hidden
-  QString reason(const QWidget& field) const
-  {
-    for(auto* p = field.parentWidget(); p; p = p->parentWidget())
-      if(auto* checked = qobject_cast<Inspector::CheckedField*>(p))
-      {
-        auto* label = checked->findChild<QLabel*>("RefusalReason");
-        REQUIRE(label);
-        return label->isVisibleTo(checked) ? label->text() : QString{};
-      }
-    FAIL("not a checked field");
-    return {};
   }
 
   //! The field beside a label or a check box with that text
@@ -305,6 +317,31 @@ TEST_CASE("Removing a trigger without a focused score", "[integration][inspector
     action->setEnabled(true);
     action->trigger();
     CHECK(f.steps() == n);
+
+    auto* add = ctx.actions.action<Actions::AddTrigger>().action();
+    add->setEnabled(true);
+    add->trigger();
+    REQUIRE(f.sync->active());
+    CHECK(!f.interval->duration.isRigid());
+    REQUIRE(f.steps() == n + 1);
+    action->setEnabled(true);
+    action->trigger();
+    CHECK(!f.sync->active());
+    CHECK(f.interval->duration.isRigid());
+    REQUIRE(f.steps() == n + 2);
+
+    f.undo();
+    CHECK(f.sync->active());
+    CHECK(!f.interval->duration.isRigid());
+    f.undo();
+    CHECK(!f.sync->active());
+    CHECK(f.steps() == n);
+    f.doc.commandStack().redo();
+    CHECK(f.sync->active());
+    f.doc.commandStack().redo();
+    CHECK(!f.sync->active());
+    CHECK(f.interval->duration.isRigid());
+    CHECK(f.steps() == n + 2);
   });
 }
 
@@ -361,22 +398,74 @@ TEST_CASE("The durations shown are those of the interval", "[integration][inspec
     score::test::settle(3);
     REQUIRE(!dur.isMinNull());
 
-    // A minimum above the duration is refused: the field goes back
+    // Typed above the duration, the minimum is the duration
     auto* min = f.field<score::TimeSpinBox>("Minimum");
     const int m = f.steps();
     const TimeVal oldMin = dur.minDuration();
-    min->setTime(TimeVal::fromMsecs(60000));
-    Q_EMIT min->editingFinished();
+    const auto type = [](score::TimeSpinBox& field, const char* text) {
+      auto* edit = editTime(field);
+      edit->setText(text);
+      press(*edit, Qt::Key_Return);
+      score::test::settle(3);
+    };
+    type(*min, "30 . 0 . 0 . 00");
+    CHECK(dur.minDuration() == before);
+    CHECK(min->time() == before);
+    CHECK(f.steps() == m + 1);
+    // which it is already
+    type(*min, "40 . 0 . 0 . 00");
+    CHECK(f.steps() == m + 1);
+    f.undo();
     CHECK(dur.minDuration() == oldMin);
     CHECK(min->time() == oldMin);
-    CHECK(f.steps() == m);
-    CHECK(!f.reason(*min).isEmpty());
 
-    // and the reason goes with the next value
-    min->setTime(TimeVal::fromMsecs(1000));
-    Q_EMIT min->editingFinished();
-    CHECK(dur.minDuration() == TimeVal::fromMsecs(1000));
-    CHECK(f.reason(*min).isEmpty());
+    // Dragged, it stops there for as long as the mouse is further
+    type(*min, "0 . 1 . 0 . 00");
+    const int d = f.steps();
+    {
+      const auto release = drag(*min, {-20, -60, -120, -200});
+      CHECK(min->time() == before);
+      CHECK(f.steps() == d);
+      release();
+      CHECK(dur.minDuration() == before);
+      CHECK(f.steps() == d + 1);
+      f.undo();
+    }
+    {
+      const auto release = drag(*min, {-200, -300, -6});
+      CHECK(min->time() < before);
+      release();
+      CHECK(dur.minDuration() == min->time());
+      CHECK(f.steps() == d + 1);
+    }
+
+    // The maximum stops at the duration from above
+    f.box("Maximum")->click();
+    score::test::settle(3);
+    REQUIRE(!dur.isMaxInfinite());
+    auto* max = f.field<score::TimeSpinBox>("Maximum");
+    type(*max, "10 . 0 . 0 . 00");
+    CHECK(dur.maxDuration() > before);
+    const int e = f.steps();
+    {
+      const auto release = drag(*max, {20, 60, 120, 200, 300});
+      CHECK(max->time() == before);
+      CHECK(f.steps() == e);
+      release();
+      CHECK(dur.maxDuration() == before);
+      CHECK(f.steps() == e + 1);
+    }
+    f.undo();
+    CHECK(dur.maxDuration() > before);
+    type(*max, "0 . 0 . 1 . 00");
+    CHECK(dur.maxDuration() == before);
+    CHECK(f.steps() == e + 1);
+
+    // They follow the duration
+    type(*duration, "4 . 0 . 0 . 00");
+    CHECK(dur.defaultDuration() == TimeVal::fromMsecs(8000));
+    type(*min, "3 . 0 . 0 . 00");
+    CHECK(dur.minDuration() == TimeVal::fromMsecs(6000));
   });
 }
 
@@ -454,6 +543,22 @@ TEST_CASE("The curve point fields follow the point", "[integration][inspector]")
     CHECK(point.pos().x() == x);
     CHECK(time->time() == autom->duration());
     CHECK(f.steps() == n);
+
+    // Not past the point before it, nor on it
+    score::test::settle(3);
+    auto* edit = editTime(*time);
+    edit->setText("0 . 0 . 0 . 00");
+    press(*edit, Qt::Key_Return);
+    const auto first = autom->curve().points().front()->pos().x();
+    CHECK(point.pos().x() > first);
+    CHECK(point.pos().x() < first + 0.001);
+    REQUIRE(f.steps() == n + 1);
+    score::test::settle(3);
+    press(*editTime(*time), Qt::Key_Return);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(point.pos().x() == x);
+    CHECK(time->time() == autom->duration());
 
     // No range: no value to give to the point
     const auto pos = point.pos();
@@ -552,6 +657,65 @@ TEST_CASE("The bounds of a step sequencer are kept as they are", "[integration][
       press(*b, Qt::Key_Return);
     CHECK(f.steps() == n);
     CHECK(proc->property("min").toDouble() == 0.125);
+  });
+}
+
+TEST_CASE("Dragging a time of a process makes one step", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    auto* proc = score::test::add_process(
+        f.doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {});
+    REQUIRE(proc);
+    f.inspect(*proc);
+
+    const auto check = [&](const QString& row, const auto& value) {
+      INFO(row.toStdString());
+      auto* field = f.field<score::TimeSpinBox>(row);
+      const TimeVal before = value();
+      const int n = f.steps();
+
+      // The process follows during the drag, up to where the button is released
+      auto release = drag(*field, {-6, -12, -30});
+      CHECK(value() > before);
+      CHECK(value() == field->time());
+      CHECK(f.steps() == n);
+      const TimeVal during = value();
+      release(-12);
+      CHECK(value() > during);
+      CHECK(value() == field->time());
+      CHECK(f.steps() == n + 1);
+      const TimeVal after = value();
+      f.undo();
+      CHECK(value() == before);
+      CHECK(field->time() == before);
+      CHECK(f.steps() == n);
+
+      // Brought back where it was, there is nothing to undo
+      drag(*field, {-6, -30, 0})();
+      CHECK(value() == before);
+      CHECK(f.steps() == n);
+      REQUIRE(f.doc.commandStack().canRedo());
+      f.doc.commandStack().redo();
+      score::test::settle(3);
+      CHECK(value() == after);
+      f.undo();
+
+      auto* edit = editTime(*field);
+      edit->setText("3 . 0 . 0 . 00");
+      press(*edit, Qt::Key_Return);
+      score::test::settle(3);
+      CHECK(value() == field->time());
+      CHECK(value() != before);
+      CHECK(f.steps() == n + 1);
+      f.undo();
+      CHECK(value() == before);
+    };
+    check("Start offset", [&] { return proc->startOffset(); });
+    check("Loop length", [&] { return proc->loopDuration(); });
   });
 }
 
@@ -712,6 +876,7 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
         break;
       }
 
+    std::vector<QString> processes;
     for(const Process::ProcessModelFactory& factory :
         ctx.interfaces<Process::ProcessFactoryList>())
     {
@@ -722,8 +887,14 @@ TEST_CASE("Every inspector fits in the width of its panel", "[integration][inspe
           QString::fromLatin1(score::uuids::toByteArray(factory.concreteKey().impl())),
           {});
       if(proc)
+      {
         check(factory.prettyName(), *proc);
+        processes.push_back(factory.prettyName());
+      }
     }
+#if defined(SCORE_TEST_HAS_GFX)
+    CHECK(ossia::contains(processes, QStringLiteral("Images")));
+#endif
   });
 }
 
@@ -847,7 +1018,7 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     CHECK(maximum->currentIndex() == 0);
     CHECK(maximum->findChild<score::TimeSpinBox*>()->time() == b.maxDuration());
 
-    // A minimum that only one of them can take
+    // A minimum that only one of them can take: the other has its duration
     disp.submit(
         new Scenario::Command::SetMinDuration{*f.interval, TimeVal::fromMsecs(500), false});
     disp.submit(
@@ -861,10 +1032,15 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     minimum->setTime(between);
     Q_EMIT minimum->editingFinished();
     CHECK(std::max(a.minDuration(), b.minDuration()) == between);
-    CHECK(std::min(a.minDuration(), b.minDuration()) == TimeVal::fromMsecs(500));
-    CHECK(f.reason(*minimum).startsWith("Not for all"));
+    CHECK(std::min(a.minDuration(), b.minDuration()) == std::min(da, db));
 
-    // Refused by all: no step, and what was undone can still be redone
+    // Longer than all of them, twice: the second time makes no step, and what was
+    // undone can still be redone
+    minimum->setTime(da + db);
+    Q_EMIT minimum->editingFinished();
+    CHECK(a.minDuration() == da);
+    CHECK(b.minDuration() == db);
+    score::test::settle(3);
     disp.submit(new Scenario::Command::SetMinDuration{*second, b.minDuration(), true});
     f.undo();
     REQUIRE(f.doc.commandStack().canRedo());
@@ -873,7 +1049,6 @@ TEST_CASE("Several intervals are edited in one step", "[integration][inspector]"
     Q_EMIT minimum->editingFinished();
     CHECK(f.steps() == kept);
     CHECK(f.doc.commandStack().canRedo());
-    CHECK(f.reason(*minimum).startsWith("Refused"));
 
     // The list follows the processes
     auto listed = [&](const QString& name) {
@@ -994,6 +1169,19 @@ TEST_CASE("The type of a cable follows the score", "[integration][inspector]")
     f.inspect(cable);
 
     auto* type = f.field<QComboBox>("Type");
+    // All the types are explained in its help, not in the panel
+    for(int i = 0; i < type->count(); i++)
+    {
+      const QString name = QStringLiteral("<b>%1</b>").arg(type->itemText(i));
+      CHECK(type->statusTip().contains(name));
+      CHECK(type->toolTip().contains(name));
+    }
+    for(const auto* label : f.window.findChildren<QLabel*>())
+    {
+      CHECK(!label->text().contains("same tick"));
+      if(label->text() == "Type")
+        CHECK(label->statusTip() == type->statusTip());
+    }
     CHECK(type->currentIndex() == int(Process::CableType::ImmediateGlutton));
     const int n = f.steps();
     type->setCurrentIndex(int(Process::CableType::DelayedStrict));
@@ -1015,7 +1203,7 @@ TEST_CASE("A comment being typed stays when the label changes", "[integration][i
     auto* label = f.window.findChild<QLineEdit*>("ObjectLabel");
     REQUIRE(comment);
     REQUIRE(label);
-    comment->setPlainText("louder here");
+    comment->textCursor().insertText("louder here");
     label->setText("Intro");
     Q_EMIT label->editingFinished();
     CHECK(f.interval->metadata().getLabel() == "Intro");
@@ -1133,6 +1321,31 @@ TEST_CASE("An event deleted while its panel waits to refresh", "[integration][in
   });
 }
 
+TEST_CASE("Two events of one sync are merged by the command", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    auto* create
+        = new Scenario::Command::CreateEvent_State{f.scenario, f.sync->id(), 0.8};
+    const auto eventId = create->createdEvent();
+    const auto stateId = create->createdState();
+    disp.submit(create);
+    const auto events = f.sync->events();
+    REQUIRE(events.size() == 2);
+
+    // As when an interval is dropped on a state beside its own
+    CHECK_NOTHROW(disp.submit(
+        new Scenario::Command::MergeEvents{f.scenario, f.event->id(), eventId}));
+    CHECK(f.sync->events().size() == 1);
+    CHECK(f.scenario.findEvent(eventId) == nullptr);
+    CHECK(f.scenario.states.at(stateId).eventId() == f.event->id());
+    f.undo();
+    CHECK(f.sync->events() == events);
+    CHECK(f.scenario.states.at(stateId).eventId() == eventId);
+  });
+}
+
 TEST_CASE("A duration that nobody can take makes no step", "[integration][inspector]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -1168,7 +1381,6 @@ TEST_CASE("A duration that nobody can take makes no step", "[integration][inspec
     CHECK(f.interval->duration.defaultDuration() == whole);
     CHECK(f.steps() == n);
     CHECK(f.doc.commandStack().canRedo());
-    CHECK(!f.reason(*duration).isEmpty());
   });
 }
 
@@ -1204,7 +1416,6 @@ TEST_CASE("Intervals that end together get one duration", "[integration][inspect
     // The first one has it, and the end is not moved again for the other
     CHECK(f.interval->duration.defaultDuration() == asked);
     CHECK(other.duration.defaultDuration() == half + (asked - whole));
-    CHECK(!f.reason(*duration).isEmpty());
     CHECK(f.steps() == n + 1);
     f.undo();
     CHECK(f.interval->duration.defaultDuration() == whole);
@@ -1271,5 +1482,305 @@ TEST_CASE("The rows stay at the top after an empty panel", "[integration][inspec
     REQUIRE(score::test::wait_until([&] { return color() != nullptr; }));
     score::test::settle(3);
     CHECK(color()->mapTo(panel, QPoint{}).y() == top);
+  });
+}
+
+namespace
+{
+State::MessageList messages(const char* device, int count)
+{
+  State::MessageList res;
+  for(int i = 0; i < count; i++)
+    res.push_back(
+        {State::AddressAccessor{State::Address{
+             QString::fromLatin1(device), {QStringLiteral("a_parameter_%1").arg(i)}}},
+         ossia::value{float(i)}});
+  return res;
+}
+
+//! Drags the border at the right of a section
+void dragBorder(QHeaderView& header, int section, int by)
+{
+  auto& w = *header.viewport();
+  const QPoint from{
+      header.sectionViewportPosition(section) + header.sectionSize(section) - 1,
+      w.height() / 2};
+  const QPoint to = from + QPoint{by, 0};
+  const auto send = [&](QEvent::Type type, QPoint at, Qt::MouseButtons buttons) {
+    QMouseEvent e{
+        type,
+        QPointF{at},
+        QPointF{w.mapToGlobal(at)},
+        type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+        buttons,
+        Qt::NoModifier};
+    QApplication::sendEvent(&w, &e);
+  };
+  send(QEvent::MouseMove, from, Qt::NoButton);
+  send(QEvent::MouseButtonPress, from, Qt::LeftButton);
+  send(QEvent::MouseMove, to, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, to, Qt::NoButton);
+}
+}
+
+TEST_CASE("The list of messages follows the state", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    f.inspect(*f.end);
+    f.window.findChild<QAbstractButton*>("MessageList")->click();
+    auto* list = f.window.findChild<QTreeView*>("MessageListView");
+    REQUIRE(list);
+    REQUIRE(list->isVisible());
+    const auto rows = [&] {
+      score::test::settle(3);
+      // What the view has, as it draws and measures it
+      list->grab();
+      return list->model()->rowCount();
+    };
+    // There is room to drop something on it
+    CHECK(list->viewport()->height() > 100);
+    const auto text = [&](int row) {
+      return list->model()->index(row, 0).data().toString();
+    };
+    CHECK(rows() == 0);
+
+    auto& stack = f.doc.commandStack();
+    const auto add = [&](State::MessageList m) {
+      CommandDispatcher<>{f.doc.context().commandStack}.submit(
+          new Scenario::Command::AddMessagesToState{*f.end, std::move(m)});
+    };
+    add(messages("first", 3));
+    CHECK(rows() == 3);
+    list->selectAll();
+    list->setCurrentIndex(list->model()->index(2, 1));
+    add(messages("second", 4));
+    CHECK(rows() == 7);
+    CHECK(text(0) == "first:/a_parameter_0");
+
+    // An edited value
+    auto changed = messages("first", 1);
+    changed[0].value = 12.f;
+    add(changed);
+    CHECK(rows() == 7);
+    CHECK(list->model()->index(0, 1).data().toString().startsWith("12"));
+
+    list->setCurrentIndex(list->model()->index(6, 1));
+    stack.undo();
+    stack.undo();
+    CHECK(rows() == 3);
+    stack.undo();
+    CHECK(rows() == 0);
+    stack.redo();
+    CHECK(rows() == 3);
+  });
+}
+
+TEST_CASE("The columns of the messages can be resized", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const char* name : {"MessageTree", "MessageList"})
+    {
+      INFO(name);
+      Fixture f{ctx};
+      const auto add = [&](const char* device, int count) {
+        CommandDispatcher<>{f.doc.context().commandStack}.submit(
+            new Scenario::Command::AddMessagesToState{
+                *f.end, messages(device, count)});
+        score::test::settle(3);
+      };
+      add("a", 3);
+      f.inspect(*f.end);
+      f.window.findChild<QAbstractButton*>(name)->click();
+      score::test::settle(3);
+
+      auto* tree = f.window.findChild<QTreeView*>(QLatin1String{name} + "View");
+      REQUIRE(tree);
+      auto* header = tree->header();
+      const QAbstractItemView* view = tree;
+      REQUIRE(header->isVisible());
+      CHECK(header->defaultAlignment() == (Qt::AlignLeft | Qt::AlignVCenter));
+
+      // As wide as the addresses, and all of it is used
+      const int first = header->sectionSize(0);
+      CHECK(first >= view->sizeHintForColumn(0));
+      CHECK(header->length() == header->width());
+
+      // Too long for the panel: the value stays in sight
+      add("a_device_with_a_name_that_is_much_longer_than_what_the_panel_can_show", 3);
+      CHECK(header->sectionSize(0) < header->width());
+      CHECK(header->length() == header->width());
+
+      const int before = header->sectionSize(0);
+      dragBorder(*header, 0, -60);
+      const int chosen = header->sectionSize(0);
+      CHECK(chosen == before - 60);
+      CHECK(header->length() == header->width());
+
+      f.window.resize(f.window.width() + 80, f.window.height());
+      score::test::settle(3);
+      CHECK(header->sectionSize(0) == chosen);
+      CHECK(header->length() == header->width());
+      add("b", 2);
+      CHECK(header->sectionSize(0) == chosen);
+      f.undo();
+      CHECK(header->sectionSize(0) == chosen);
+    }
+  });
+}
+
+TEST_CASE("The panel of a state shows its event and its sync", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    const int start = f.steps();
+    auto* create = new Scenario::Command::CreateState{f.scenario, f.event->id(), 0.8};
+    const auto id = create->createdState();
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    disp.submit(create);
+    auto& state = f.scenario.states.at(id);
+    f.inspect(state);
+
+    auto& selection = f.doc.context().selectionStack;
+    const auto check = [&] {
+      score::test::settle(3);
+      const auto& event = f.scenario.events.at(state.eventId());
+      const auto& sync = f.scenario.timeSyncs.at(event.timeSync());
+      const auto follow = [&](const char* name, const auto& object) {
+        INFO(name);
+        const auto links = f.window.findChildren<Inspector::ObjectLink*>(name);
+        REQUIRE(links.size() == 1);
+        CHECK(links[0]->text().contains(object.metadata().getName()));
+        Q_EMIT links[0]->linkActivated({});
+        score::test::settle(3);
+        CHECK(selection.currentSelection().contains(
+            const_cast<IdentifiedObjectAbstract*>(
+                static_cast<const IdentifiedObjectAbstract*>(&object))));
+      };
+      follow("ParentEvent", event);
+      follow("ParentSync", sync);
+    };
+    check();
+
+    // On an event of its own, then on a sync of its own, and back
+    f.button("Split")->click();
+    REQUIRE(state.eventId() != f.event->id());
+    check();
+    f.button("Desynchronize")->click();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) != f.sync);
+    check();
+    f.undo();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) == f.sync);
+    check();
+    f.undo();
+    REQUIRE(state.eventId() == f.event->id());
+    check();
+    f.doc.commandStack().redo();
+    check();
+    f.doc.commandStack().redo();
+    REQUIRE(&Scenario::parentTimeSync(state, f.scenario) != f.sync);
+    check();
+    disp.submit(
+        new Scenario::Command::MergeEvents{f.scenario, f.event->id(), state.eventId()});
+    check();
+
+    // Before the state is there, in one go
+    f.doc.commandStack().setIndex(start);
+    score::test::settle(5);
+    CHECK(f.scenario.states.find(id) == f.scenario.states.end());
+  });
+}
+
+TEST_CASE("Several intervals are given one label", "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    Scenario::IntervalModel *second{}, *third{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, f.doc.context()};
+      second = &m.createIntervalAfter(
+          f.scenario, f.end->id(), {TimeVal::fromMsecs(9000), 0.4});
+      third = &m.createIntervalAfter(
+          f.scenario, second->endState(), {TimeVal::fromMsecs(12000), 0.4});
+      m.commit();
+    }
+    CommandDispatcher<> disp{f.doc.context().commandStack};
+    disp.submit(new Scenario::Command::ChangeElementLabel<Scenario::IntervalModel>{
+        *second, "second"});
+    f.inspect(*f.interval, *second);
+    const auto labels = [&] {
+      score::test::settle(3);
+      return std::pair{
+          f.interval->metadata().getLabel(), second->metadata().getLabel()};
+    };
+    const auto both = [](const char* a, const char* b) {
+      return std::pair{QString::fromLatin1(a), QString::fromLatin1(b)};
+    };
+    auto* label = f.window.findChild<QLineEdit*>("SharedLabel");
+    REQUIRE(label);
+    CHECK(label->text().isEmpty());
+    CHECK(label->placeholderText() == "Mixed");
+
+    const auto type = [&](const char* text) {
+      label->clear();
+      for(const char* c = text; *c; c++)
+      {
+        QKeyEvent e{QEvent::KeyPress, 0, Qt::NoModifier, QString{QChar{*c}}};
+        QApplication::sendEvent(label, &e);
+      }
+    };
+
+    // Gone through, nothing is changed
+    int n = f.steps();
+    leave(*label);
+    CHECK(labels() == both("", "second"));
+    CHECK(f.steps() == n);
+
+    // Left with a text
+    type("one");
+    leave(*label);
+    CHECK(labels() == both("one", "one"));
+    CHECK(label->text() == "one");
+    CHECK(label->placeholderText().isEmpty());
+    CHECK(f.steps() == n + 1);
+    press(*label, Qt::Key_Return);
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(labels() == both("", "second"));
+    CHECK(label->text().isEmpty());
+    CHECK(label->placeholderText() == "Mixed");
+
+    // Return without a text clears them
+    press(*label, Qt::Key_Return);
+    CHECK(labels() == both("", ""));
+    CHECK(f.steps() == n + 1);
+    f.undo();
+    CHECK(labels() == both("", "second"));
+
+    // Changed elsewhere, with nothing being typed
+    disp.submit(new Scenario::Command::ChangeElementLabel<Scenario::IntervalModel>{
+        *f.interval, "second"});
+    CHECK(labels() == both("second", "second"));
+    CHECK(label->text() == "second");
+
+    // What was being typed is not for another selection
+    n = f.steps();
+    type("typed");
+    const QPointer<QLineEdit> before{label};
+    auto* summary = f.window.layout()->itemAt(0)->widget();
+    const Inspector::InspectorWidgetFactory::InspectedObjects others{second, third};
+    CHECK(ossia::any_of(
+        ctx.interfaces<Inspector::InspectorWidgetList>(),
+        [&](auto& fac) { return fac.matches(others) && fac.update(summary, others); }));
+    QElapsedTimer timer;
+    timer.start();
+    while(before && timer.elapsed() < 5000)
+      score::test::settle(3);
+    REQUIRE(!before);
+    CHECK(third->metadata().getLabel().isEmpty());
+    CHECK(second->metadata().getLabel() == "second");
+    CHECK(f.steps() == n);
+    CHECK(f.window.findChild<QLineEdit*>("SharedLabel")->placeholderText() == "Mixed");
   });
 }

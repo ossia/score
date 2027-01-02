@@ -18,6 +18,7 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -44,6 +45,8 @@
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QTimer>
+
+#include <QScrollBar>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -985,5 +988,42 @@ TEST_CASE("The menu of a slot recenters its nodes", "[integration][nodal][gui]")
     CHECK(found);
     for(auto p : {a, b})
       CHECK(visibleSlot(*doc, *nodal).contains(nodeOf(*nodal, *p)->sceneBoundingRect()));
+  });
+}
+
+TEST_CASE(
+    "The node slot of the full view comes back at the height it had",
+    "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto pres
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pres);
+    pres->setDisplayedInterval(&itv);
+    run_events_for(100);
+    auto proc = dropEffect(*doc, itv, effect_key);
+    if(!proc)
+      SKIP("avnd Counter not built");
+    const auto slot = [&] {
+      const auto& full = itv.fullView();
+      const auto it = std::ranges::find_if(full, [](auto& s) { return s.nodal; });
+      REQUIRE(it != full.end());
+      return Scenario::SlotId{std::size_t(it - full.begin()), Scenario::Slot::FullView};
+    };
+    const double height = itv.getSlotHeight(slot()) + 217.;
+    itv.setSlotHeight(slot(), height);
+    run_events_for(50);
+
+    auto& stack = doc->commandStack();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::RemoveProcessFromInterval{itv, proc->id()});
+    run_events_for(50);
+    REQUIRE(itv.processes.empty());
+    stack.undo();
+    run_events_for(300);
+    CHECK(itv.getSlotHeight(slot()) == height);
   });
 }

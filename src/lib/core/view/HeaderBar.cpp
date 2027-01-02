@@ -3,6 +3,7 @@
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <core/view/HeaderBar.hpp>
+#include <core/view/HeaderTabsAccessible.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/math.hpp>
@@ -220,6 +221,7 @@ HeaderTabs::HeaderTabs(QTabWidget& documents, QWidget* parent)
 {
   setObjectName("HeaderTabs");
   setMouseTracking(true);
+  makeAccessible(*this);
   score::onSkinChange(this, [this] { refresh(); });
 }
 
@@ -227,6 +229,7 @@ void HeaderTabs::refresh()
 {
   relayout();
   update();
+  tellAccessibility(*this);
 }
 
 int HeaderTabs::naturalWidth(int index) const
@@ -543,8 +546,9 @@ void HeaderBar::addMenu(QMenu& menu, bool help)
     m_help = &menu;
   else
     m_menuBar->addMenu(&menu);
-  // Their shortcuts, while the bar or the menu is not shown
-  window()->addAction(menu.menuAction());
+  // Their shortcuts, while the bar or the menu is not shown. Not on the window: those
+  // for a widget and its children would be for all that is in it.
+  addAction(menu.menuAction());
 
   if(const auto key = QKeySequence::mnemonic(menu.title()); !key.isEmpty())
   {

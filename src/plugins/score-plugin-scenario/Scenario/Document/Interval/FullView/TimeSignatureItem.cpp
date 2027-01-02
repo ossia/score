@@ -7,6 +7,7 @@
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalPresenter.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Execution/ScenarioExecution.hpp>
 
 #include <Magnetism/MagnetismAdjuster.hpp>
 
@@ -174,6 +175,7 @@ TimeSignatureHandle::TimeSignatureHandle(QGraphicsItem* parent)
   this->setToolTip(QObject::tr(
       "Time signature handle\nDrag to displace, double-click to change the signature."));
   setFlag(ItemIsSelectable, true);
+  con(score::Skin::instance(), &score::Skin::changed, this, [this] { updateImpl(); });
 }
 
 TimeSignatureHandle::~TimeSignatureHandle() { }
@@ -654,6 +656,10 @@ void TimeSignatureItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     auto act = menu.addAction("Remove start marker");
     connect(act, &QAction::triggered, this, &TimeSignatureItem::removeStartMarker);
   }
+
+  const auto date = TimeVal::fromPixels(event->pos().x(), m_itv.zoomRatio());
+  menu.addSeparator();
+  addPlayFromHereActions(menu, m_itv.model(), date);
 
   menu.exec(event->screenPos());
 }

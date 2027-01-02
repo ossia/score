@@ -1,9 +1,11 @@
 #include "PasteAnchors.hpp"
 
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Process.hpp>
 #include <Process/State/MessageNode.hpp>
 
 #include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
@@ -20,6 +22,7 @@
 #include <ossia/detail/hash.hpp>
 
 #include <algorithm>
+#include <optional>
 
 namespace Scenario
 {

@@ -90,8 +90,10 @@ protected:
 
   void markEdited()
   {
-    if(!m_setting)
-      m_edited = true;
+    if(m_setting)
+      return;
+    m_edited = true;
+    valueEdited();
   }
 
   //! A value from outside the fields (paste, text form, default), reported as
@@ -101,6 +103,10 @@ protected:
 public:
   void changed(ossia::value arg_1)
       E_SIGNAL(SCORE_PLUGIN_DEVICEEXPLORER_EXPORT, changed, arg_1)
+
+  //! The user did something in a field: at each key or step, where changed()
+  //! is only for the editors that commit as they are used
+  void valueEdited() E_SIGNAL(SCORE_PLUGIN_DEVICEEXPLORER_EXPORT, valueEdited)
 
   /**
    * @brief Focus left the editor entirely.

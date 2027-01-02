@@ -34,6 +34,8 @@ public:
   virtual void requestPause() = 0;
   virtual void requestStop() = 0;
   virtual void requestTransport(ossia::time_value t) = 0;
+  //! Whether it follows nothing else: score can then also move by itself
+  virtual bool isLocal() const noexcept { return false; }
 
   // More precise than basic transport but otherwise the same thing.
   virtual void requestBeginScrub(ossia::time_value t);
@@ -74,6 +76,7 @@ public:
   void requestPause() override;
   void requestStop() override;
   void requestTransport(ossia::time_value t) override;
+  bool isLocal() const noexcept override { return true; }
   void requestBeginScrub(ossia::time_value t) override;
   void requestScrub(ossia::time_value t) override;
   void requestEndScrub(ossia::time_value t) override;

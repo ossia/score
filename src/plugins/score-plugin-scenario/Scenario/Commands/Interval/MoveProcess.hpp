@@ -3,6 +3,15 @@
 #include <Scenario/Document/Interval/Slot.hpp>
 
 #include <score/command/Command.hpp>
+#include <score/model/ColorReference.hpp>
+#include <score/model/path/ObjectPath.hpp>
+
+#include <QByteArray>
+
+#include <utility>
+#include <vector>
+
+#include <score_plugin_scenario_export.h>
 
 #include <QPointF>
 

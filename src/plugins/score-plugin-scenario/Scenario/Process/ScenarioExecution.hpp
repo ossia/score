@@ -94,7 +94,11 @@ public:
   void playInterval(const Scenario::IntervalModel& itv, TimeVal from = TimeVal::zero());
   //! While the score plays: moves `itv` to `t`, starting it at once if it is
   //! not running.
-  void playIntervalFrom(const Scenario::IntervalModel& itv, TimeVal t);
+  //! `rate`: at the next point of this musical grid. 0: at once
+  //! `late`: or as if it had been at the last one, if that was less than this many
+  //! seconds ago
+  void playIntervalFrom(
+      const Scenario::IntervalModel& itv, TimeVal t, double rate = 0., double late = 0.);
   void stopInterval(const Scenario::IntervalModel& itv);
 
   //! How a launch or a stop by hand or by script happens. A negative
@@ -176,6 +180,13 @@ protected:
   //! play. Null otherwise.
   std::shared_ptr<const HostChain> hostChildren() const;
 
+  //! Shows on the model whether a start or a stop asked of the interval still
+  //! waits, for as long as it does.
+  void followRequests(const Id<Scenario::IntervalModel>& id);
+  void askRequests(const Id<Scenario::IntervalModel>& id);
+  void forgetRequests();
+  void requestsWait(const Id<Scenario::IntervalModel>& id, bool start, bool stop);
+
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
       ossia::time_event::status newStatus);
@@ -200,6 +211,10 @@ protected:
     int64_t before{};
   };
   score::hash_map<Id<Scenario::IntervalModel>, IntervalRuns> m_intervalRuns;
+
+  //! The intervals whose requests are followed, and whether others were made
+  //! since they were last looked at.
+  score::hash_map<Id<Scenario::IntervalModel>, bool> m_followed;
 
   const Context& m_ctx;
 

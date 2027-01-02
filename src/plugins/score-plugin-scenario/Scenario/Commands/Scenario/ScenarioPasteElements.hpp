@@ -1,4 +1,6 @@
 #pragma once
+#include <State/Expression.hpp>
+
 #include <Process/Dataflow/Cable.hpp>
 
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
@@ -27,9 +29,16 @@ class SCORE_PLUGIN_SCENARIO_EXPORT ScenarioPasteElements final : public score::C
   SCORE_COMMAND_DECL(
       CommandFactoryName(), ScenarioPasteElements, "Paste elements in scenario")
 public:
+  //! What becomes of the start of a whole scenario that is pasted
+  enum class Start
+  {
+    Separate,
+    //! What is on it goes on the start of this one, with its trigger
+    Merge
+  };
   ScenarioPasteElements(
       const Scenario::ProcessModel& path, const rapidjson::Value& obj,
-      const Scenario::Point& pt);
+      const Scenario::Point& pt, Start start = Start::Separate);
 
   //! The time syncs it makes
   const std::vector<Id<TimeSyncModel>>& pastedTimeSyncs() const noexcept
@@ -58,6 +67,13 @@ private:
   std::vector<QByteArray> m_json_states;
 
   CopiedCables m_cables;
+
+  //! Pasted on the start of the scenario
+  std::vector<Id<EventModel>> m_startEvents;
+  //! Of the start, when what is pasted has a trigger there
+  std::optional<State::Expression> m_startTrigger;
+  State::Expression m_oldStartTrigger;
+  bool m_startWasActive{};
 };
 }
 }

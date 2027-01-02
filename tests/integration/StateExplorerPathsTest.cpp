@@ -51,6 +51,7 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/domain/domain.hpp>
 
 #include <QAction>
@@ -875,3 +876,48 @@ TEST_CASE(
   });
 }
 
+
+TEST_CASE(
+    "references that change together are told once to every listener",
+    "[integration][state][explorer]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Fixture f{ctx};
+    constexpr int count = 200;
+    std::vector<Scenario::StateModel*> states;
+    auto& scenar = base_scenario(*f.doc);
+    auto last = f.startState().id();
+    for(int i = 1; i <= count; i++)
+    {
+      auto cmd = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+          scenar, last, TimeVal::fromMsecs(100 * i), 0.4, false};
+      f.submit(cmd);
+      states.push_back(&Scenario::endState(scenar.interval(cmd->createdInterval()), scenar));
+      last = states.back()->id();
+      f.submit(new Scenario::Command::AddMessagesToState{
+          *states.back(), State::MessageList{{f.published, 0.1f}}});
+    }
+    f.submit(new Scenario::Command::AddMessagesToState{
+        *states[3], State::MessageList{{f.publishedFreq, 0.1f}}});
+    settle();
+
+    auto tree = f.dctx->findPlugin<LocalTree::ScriptableTreeBase>();
+    REQUIRE(tree);
+    std::vector<QObject*> told;
+    QObject::connect(
+        tree, &LocalTree::ScriptableTreeBase::referencesChanged, f.doc,
+        [&](QObject* referrer) { told.push_back(referrer); });
+
+    f.submit(new Process::SetPortScriptable(*f.amount, false));
+    settle();
+    CHECK(ossia::contains(told, nullptr));
+    CHECK(told.size() < 10);
+
+    told.clear();
+    f.submit(new Process::SetPortScriptable(*f.freq, false));
+    settle();
+    CHECK(ossia::contains(told, states[3]));
+    CHECK(!ossia::contains(told, nullptr));
+    CHECK(told.size() < 10);
+  });
+}

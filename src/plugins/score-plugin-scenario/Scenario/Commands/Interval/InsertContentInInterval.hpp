@@ -6,6 +6,7 @@
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Document/Interval/Slot.hpp>
 
+#include <score/command/AggregateCommand.hpp>
 #include <score/command/Command.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/model/path/Path.hpp>
@@ -42,6 +43,11 @@ public:
       rapidjson::Value& copy, const IntervalModel& targetInterval, ExpandMode mode,
       QPointF origin);
 
+  [[nodiscard]] const std::vector<Id<Process::ProcessModel>>& processIds() const noexcept
+  {
+    return m_ids_processes;
+  }
+
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
@@ -61,6 +67,12 @@ private:
   FullRack m_oldFullRack;
 
   CopiedCables m_cables;
+};
+
+class SCORE_PLUGIN_SCENARIO_EXPORT PasteProcessesMacro final
+    : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), PasteProcessesMacro, "Paste processes")
 };
 }
 }

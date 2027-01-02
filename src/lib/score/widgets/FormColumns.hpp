@@ -67,26 +67,6 @@ private:
   QString m_short;
 };
 
-/**
- * @brief A field, and the reason why the last value given to it was refused.
- *
- * The reason stays under the field until the next edit.
- */
-class SCORE_LIB_BASE_EXPORT CheckedField final : public QWidget
-{
-  W_OBJECT(CheckedField)
-
-public:
-  explicit CheckedField(QWidget* field, QWidget* parent = nullptr);
-  ~CheckedField() override;
-
-  void refuse(const QString& reason);
-  void accept();
-
-private:
-  QLabel* m_reason{};
-};
-
 //! The columns of the forms in `frame` follow its width: narrower labels in a
 //! narrow panel.
 SCORE_LIB_BASE_EXPORT void setupColumns(QWidget& frame);

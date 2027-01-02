@@ -20,6 +20,7 @@
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateCommentBlock.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateEvent_State.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPasteElements.hpp>
@@ -173,11 +174,11 @@ void duplicateProcess(
   m.commit();
 }
 
-bool pasteProcessesInNewBox(
-    const Scenario::ProcessModel& sm, Scenario::Point origin, rapidjson::Value& obj,
-    const score::DocumentContext& ctx, bool startsOnPlay)
+//! makeBox(macro, duration) gives the interval they go in
+template <typename F>
+static bool pasteProcessesInBox(
+    const rapidjson::Value& obj, const score::DocumentContext& ctx, F makeBox)
 {
-  // Create a box
   Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, ctx};
 
   auto proc_it = obj.FindMember("Processes");
@@ -209,10 +210,7 @@ bool pasteProcessesInNewBox(
       t.impl = d;
   }
 
-  auto& interval
-      = m.createBox(sm, origin.date, TimeVal(origin.date.impl + t.impl), origin.y);
-  if(startsOnPlay)
-    addStartOnPlayTrigger(m, Scenario::startTimeSync(interval, sm));
+  const IntervalModel& interval = makeBox(m, t);
 
   // Load each process into a slot, collecting old→new ID mapping for cable remapping.
   std::vector<std::pair<int32_t, int32_t>> proc_id_map;
@@ -234,6 +232,42 @@ bool pasteProcessesInNewBox(
   m.commit();
 
   return true;
+}
+
+bool pasteProcessesInNewBox(
+    const Scenario::ProcessModel& sm, Scenario::Point origin, rapidjson::Value& obj,
+    const score::DocumentContext& ctx, bool startsOnPlay)
+{
+  return pasteProcessesInBox(
+      obj, ctx, [&](Command::Macro& m, TimeVal duration) -> const IntervalModel& {
+    auto& interval = m.createBox(sm, origin.date, origin.date + duration, origin.y);
+    if(startsOnPlay)
+      addStartOnPlayTrigger(m, Scenario::startTimeSync(interval, sm));
+    return interval;
+  });
+}
+
+bool pasteProcessesAfter(
+    const Scenario::ProcessModel& sm, const TimeSyncModel& sync, const StateModel* state,
+    const rapidjson::Value& obj, const score::DocumentContext& ctx)
+{
+  return pasteProcessesInBox(
+      obj, ctx, [&](Command::Macro& m, TimeVal duration) -> const IntervalModel& {
+    const auto end = sync.date() + duration;
+    if(state && !state->nextInterval())
+      return m.createIntervalAfter(sm, state->id(), {end, state->heightPercentage()});
+
+    // As the elements that are pasted there: below what the sync has
+    double y = 0.;
+    for(const auto& ev : sync.events())
+      for(const auto& st : sm.events.at(ev).states())
+        y = std::max(y, sm.states.at(st).heightPercentage());
+    y = std::clamp(y * 1.1, 0., 1.);
+
+    auto start = new Command::CreateEvent_State{sm, sync.id(), y};
+    m.submit(start);
+    return m.createIntervalAfter(sm, start->createdState(), {end, y});
+  });
 }
 
 static bool pasteInScenario(

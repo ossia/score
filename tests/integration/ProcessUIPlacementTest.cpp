@@ -13,6 +13,7 @@
 #include <Process/UIPlacement.hpp>
 
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Metadata/ChangeElementName.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -532,7 +533,7 @@ TEST_CASE(
     REQUIRE(play->shortcuts().contains(QKeySequence{Qt::Key_Space}));
     const auto saves = [&] {
       return proc.scriptUI->findChildren<QShortcut*>(
-          QString{}, Qt::FindDirectChildrenOnly);
+          QStringLiteral("Save"), Qt::FindDirectChildrenOnly);
     };
 
     // In every place: Play once, and a Save of its own only where the main
@@ -568,6 +569,66 @@ TEST_CASE(
     QFile saved{path};
     REQUIRE(saved.open(QIODevice::ReadOnly));
     CHECK(saved.readAll().contains("846a5de5-47f9-46c5-a898-013cb20951d0"));
+  });
+}
+
+TEST_CASE(
+    "Undo and Redo work from the window of a process",
+    "[integration][ui][placement][shortcuts][undo][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorPreviewKey, "None");
+    auto* doc = score::test::new_document(ctx);
+    auto& proc = addJs(*doc);
+    auto& stack = doc->commandStack();
+    const auto name = [&] { return proc.metadata().getName(); };
+    const auto first = name();
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::ChangeElementName<Process::ProcessModel>>(
+            proc, QStringLiteral("changed"));
+
+    const auto shortcut = [&](const char* key) {
+      return proc.scriptUI->findChild<QShortcut*>(
+          QLatin1String{key}, Qt::FindDirectChildrenOnly);
+    };
+    for(const char* place : {"Central", "Side panel", "Window"})
+    {
+      INFO(place);
+      Process::setupScriptUI(proc, doc->context(), false);
+      spin();
+      setDefault(UIPlacementSettings::scriptEditorKey, place);
+      Process::setupScriptUI(proc, doc->context(), true);
+      spin();
+      REQUIRE(proc.scriptUI != nullptr);
+      // The main window's apply where the editor is in it
+      CHECK((shortcut("Undo") != nullptr) == (QString{place} == "Window"));
+      CHECK((shortcut("Redo") != nullptr) == (QString{place} == "Window"));
+    }
+    for(const char* key : {"Undo", "Redo"})
+      CHECK(
+          shortcut(key)->keys()
+          == ctx.actions.get().at(StringKey<score::Action>{key}).action()->shortcuts());
+
+    // The document of the process, not the one in front
+    auto* other = score::test::new_document(ctx);
+    REQUIRE(ctx.docManager.currentDocument() == other);
+    const auto press = [&](const char* key) {
+      Q_EMIT shortcut(key)->activated();
+      spin();
+    };
+    press("Undo");
+    CHECK(name() == first);
+    press("Redo");
+    CHECK(name() == "changed");
+
+    // Until the process itself goes, with this window
+    QPointer<QWidget> window = proc.scriptUI;
+    press("Undo");
+    REQUIRE(window);
+    press("Undo");
+    CHECK(!window);
+    CHECK(!stack.canUndo());
   });
 }
 
@@ -647,6 +708,25 @@ TEST_CASE(
     CHECK(!play->isChecked());
     spin();
     QObject::disconnect(counter);
+
+    // Ctrl+Z is for what was typed in the code, and elsewhere for the document
+    const auto name = proc.metadata().getName();
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::ChangeElementName<Process::ProcessModel>>(
+            proc, QStringLiteral("changed"));
+    focusOn(*code);
+    code->insertPlainText(QStringLiteral("// typed"));
+    press(Qt::Key_Z, Qt::ControlModifier, QString{});
+    spin();
+    CHECK(!code->toPlainText().contains("// typed"));
+    CHECK(proc.metadata().getName() == "changed");
+    focusOn(*button);
+    press(Qt::Key_Z, Qt::ControlModifier, QString{});
+    spin();
+    CHECK(proc.metadata().getName() == name);
+    press(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier, QString{});
+    spin();
+    CHECK(proc.metadata().getName() == "changed");
   });
 }
 
@@ -698,7 +778,7 @@ TEST_CASE(
         if(editor.isWindow())
         {
           const auto own = editor.findChildren<QShortcut*>(
-              QString{}, Qt::FindDirectChildrenOnly);
+              QStringLiteral("Save"), Qt::FindDirectChildrenOnly);
           REQUIRE(own.size() == 1);
           Q_EMIT own.front()->activated();
         }

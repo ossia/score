@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ProcessPolicy.hpp"
 
+#include <Process/Process.hpp>
 #include <Process/State/ProcessStateDataInterface.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -127,6 +128,19 @@ void AddProcess(IntervalModel& interval, Process::ProcessModel* proc)
   const auto& scenar = *dynamic_cast<ScenarioInterface*>(interval.parent());
   AddProcessAfterState(startState(interval, scenar), *proc);
   AddProcessBeforeState(endState(interval, scenar), *proc);
+}
+
+void AddProcess(IntervalModel& interval, Process::ProcessModel* proc, int position)
+{
+  AddProcess(interval, proc);
+  interval.processes.setPosition(proc->id(), position);
+}
+
+void RestoreProcess(IntervalModel& interval, Process::ProcessModel* proc, int position)
+{
+  const auto color = proc->metadata().getColor();
+  AddProcess(interval, proc, position);
+  proc->metadata().setColor(color);
 }
 
 void RemoveProcess(IntervalModel& interval, const Id<Process::ProcessModel>& proc_id)

@@ -55,6 +55,7 @@
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Dataflow/HostLayer.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <LocalTree/ScriptableReference.hpp>
@@ -69,6 +70,7 @@
 #include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
 #include <score/model/path/ObjectIdentifier.hpp>
 #include <score/model/path/ObjectPath.hpp>
 #include <score/plugins/StringFactoryKey.hpp>
@@ -95,6 +97,7 @@
 #include <QApplication>
 #include <QCursor>
 #include <QDebug>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QActionGroup>
 #include <QMenu>
@@ -102,6 +105,8 @@
 #include <QSize>
 #include <QToolBar>
 #include <QGraphicsProxyWidget>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QToolButton>
 #include <QWidgetAction>
 
@@ -255,6 +260,8 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       &ScenarioDocumentPresenter::on_timeRulerScrubMoveEvent);
   con(view().timeRuler(), &TimeRuler::scrubReleased, this,
       &ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent);
+  con(view().timeRuler(), &TimeRuler::menuRequested, this,
+      &ScenarioDocumentPresenter::on_timeRulerMenu);
   con(view(), &ScenarioDocumentView::timeRulerChanged, this,
       &ScenarioDocumentPresenter::on_timeRulerChanged);
 
@@ -644,7 +651,12 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
     QPointer<IntervalModel> itv = &displayedElements.interval();
     QTimer::singleShot(0, this, [this, itv] {
       if(itv)
+      {
         restoreZoom();
+        // The height to scroll in is known once it is laid out
+        if(auto disp = ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+          disp->restoreScroll();
+      }
       if(view().view().timebarPlaying)
         startTimeBar();
     });
@@ -1745,6 +1757,7 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
       &ScenarioDocumentPresenter::on_timeRulerScrubMoveEvent);
   con(tr, &TimeRuler::scrubReleased, this,
       &ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent);
+  con(tr, &TimeRuler::menuRequested, this, &ScenarioDocumentPresenter::on_timeRulerMenu);
 
   if(m_zoomRatio > 0)
     tr.setZoomRatio(m_zoomRatio);
@@ -1937,6 +1950,15 @@ void ScenarioDocumentPresenter::on_timeRulerScrubReleaseEvent(QPointF, QPointF p
   m_scrubHandler.m_scrubbingTimer.stop();
 
   m_context.app.mainWindow->unsetCursor();
+}
+
+void ScenarioDocumentPresenter::on_timeRulerMenu(QPointF pt, QPoint screenPos)
+{
+  auto menu = new QMenu{&view().rulerView()};
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->setObjectName(QStringLiteral("TimeRulerMenu"));
+  addPlayFromHereActions(*menu, displayedInterval(), timeRulerClickTime(pt));
+  menu->popup(screenPos);
 }
 
 void ScenarioDocumentPresenter::updateRect(const QRectF& rect)
@@ -2338,9 +2360,12 @@ void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
 
   if(auto cur = ctx.app.currentDocument();
      ctx.app.mainWindow && cur && &cur->document == &ctx.document)
-    ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
-        .transportActions()
-        .setLocalPlayShown(&interval != &model().baseInterval());
+  {
+    auto& transport
+        = ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>().transportActions();
+    transport.setLocalPlayShown(&interval != &model().baseInterval());
+    transport.setStartSync(&displayedElements.startTimeSync());
+  }
 
   m_focusManager.focusNothing();
 

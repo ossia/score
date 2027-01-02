@@ -4,6 +4,7 @@
 #include "IntervalModel.hpp"
 
 #include <Process/Dataflow/NodeItemGeometry.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -775,6 +776,15 @@ void IntervalModel::setExecuting(bool m)
   }
 }
 
+void IntervalModel::setWaiting(bool start, bool stop)
+{
+  if(start == m_startWaits && stop == m_stopWaits)
+    return;
+  m_startWaits = start;
+  m_stopWaits = stop;
+  waitingChanged();
+}
+
 void IntervalModel::setStartMarker(TimeVal t)
 {
   if(t != m_startMarker)
@@ -1408,6 +1418,23 @@ TimeVal timeDelta(const IntervalModel* self, const IntervalModel* parent)
   auto info = closestParentWhere(
       self, [parent](const IntervalModel& itv) { return &itv == parent; });
   return info.parent ? info.delta : TimeVal{};
+}
+
+std::optional<TimeVal> dateInParent(
+    const IntervalModel& itv, TimeVal date, const IntervalModel& parent) noexcept
+{
+  for(const IntervalModel* cur = &itv; cur != &parent;)
+  {
+    const auto in = dynamic_cast<const ScenarioInterface*>(cur->parent());
+    if(!in || Process::asHost(cur->parent()->parent()))
+      return std::nullopt;
+    const auto around = in->dateAround(cur->date() + date);
+    cur = closestParentInterval(cur->parent());
+    if(!around || !cur)
+      return std::nullopt;
+    date = *around;
+  }
+  return date;
 }
 
 }

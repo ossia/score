@@ -14,8 +14,11 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <QAccessible>
+#include <QAction>
 #include <QApplication>
 #include <QImage>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPixmap>
@@ -31,6 +34,7 @@
 
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -43,6 +47,10 @@
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::StartScreen)
 W_OBJECT_IMPL(score::InteractiveLabel)
+
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
 
 TEST_CASE("The documents in the window's header", "[integration][gui][documents]")
 {
@@ -290,13 +298,149 @@ TEST_CASE("The documents in the window's header", "[integration][gui][documents]
       menu.close();
     }
 
+    SECTION("Each menu has its own letter")
+    {
+      QStringList letters;
+      for(const auto* shortcut : header.findChildren<QShortcut*>())
+        letters.push_back(shortcut->key().toString());
+      REQUIRE(letters.size() >= 8);
+      CHECK(letters.removeDuplicates() == 0);
+    }
+
+#if QT_CONFIG(accessibility)
+    SECTION("Screen readers see the tabs, and are told of their changes")
+    {
+      static std::vector<std::pair<QAccessible::Event, QString>> told;
+      static std::vector<QAccessible::Id> gone;
+      struct Listen
+      {
+        QAccessible::UpdateHandler before = QAccessible::installUpdateHandler(
+            [](QAccessibleEvent* e) {
+          // What is on its way out cannot be asked anything
+          if(e->type() == QAccessible::ObjectDestroyed)
+          {
+            gone.push_back(e->uniqueId());
+            return;
+          }
+          auto* i = e->accessibleInterface();
+          if(i && i->role() == QAccessible::PageTab)
+            told.emplace_back(e->type(), i->text(QAccessible::Name));
+        });
+        bool active = QAccessible::isActive();
+        Listen() { QAccessible::setActive(true); }
+        ~Listen()
+        {
+          QAccessible::setActive(active);
+          QAccessible::installUpdateHandler(before);
+        }
+      } listen;
+      const auto heard = [](QAccessible::Event type, const QString& name) {
+        return ossia::contains(told, std::pair{type, name});
+      };
+
+      auto* list = QAccessible::queryAccessibleInterface(&tabs);
+      REQUIRE(list);
+      CHECK(list->role() == QAccessible::PageTabList);
+      REQUIRE(list->childCount() == documents.count());
+      auto* ta = list->child(ia);
+      auto* tb = list->child(ib);
+      REQUIRE(ta);
+      REQUIRE(tb);
+      CHECK(list->child(documents.count()) == nullptr);
+      CHECK(list->indexOfChild(tb) == ib);
+      CHECK(ta->parent() == list);
+      CHECK(ta->role() == QAccessible::PageTab);
+      CHECK(ta->text(QAccessible::Name) == documents.tabText(ia));
+      const QRect rb = tb->rect();
+      CHECK(rb == QRect{tabs.mapToGlobal(tabs.tabRect(ib).topLeft()), tabs.tabRect(ib).size()});
+      CHECK(list->childAt(rb.center().x(), rb.center().y()) == tb);
+
+      // Shown by its action
+      documents.setCurrentIndex(ib);
+      CHECK(!ta->state().selected);
+      CHECK(tb->state().selected);
+      REQUIRE(ta->actionInterface());
+      told.clear();
+      ta->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+      CHECK(documents.currentIndex() == ia);
+      CHECK(ta->state().selected);
+      CHECK(heard(QAccessible::Selection, documents.tabText(ia)));
+
+      // With changes to save
+      auto& scenario = score::test::base_scenario(*a);
+      CommandDispatcher<>{a->context().commandStack}.submit(
+          new Scenario::Command::CreateInterval_State_Event_TimeSync{
+              scenario, scenario.states.begin()->id(), TimeVal::fromMsecs(1000),
+              0.5, false});
+      score::test::settle();
+      CHECK(ta->text(QAccessible::Name) == documents.tabText(ia) + '*');
+      CHECK(heard(QAccessible::NameChanged, documents.tabText(ia) + '*'));
+      a->commandStack().undo();
+      score::test::settle();
+      CHECK(ta->text(QAccessible::Name) == documents.tabText(ia));
+
+      // Another one, then closed by its action: the others stay the same
+      told.clear();
+      auto c = score::test::new_document(ctx);
+      REQUIRE(c);
+      score::test::settle();
+      const int ic = documents.indexOf(c->view()->widget());
+      REQUIRE(list->childCount() == documents.count());
+      // Its name can come after it
+      CHECK(ossia::any_of(told, [](const auto& e) {
+        return e.first == QAccessible::ObjectCreated;
+      }));
+      const QString name = documents.tabText(ic);
+      CHECK(ossia::any_of(told, [&](const auto& e) { return e.second == name; }));
+      auto* tc = list->child(ic);
+      REQUIRE(tc->actionInterface()->actionNames().size() == 2);
+      const auto id = QAccessible::uniqueId(tc);
+      tc->actionInterface()->doAction(tc->actionInterface()->actionNames().back());
+      score::test::settle();
+      CHECK(list->childCount() == documents.count());
+      CHECK(documents.indexOf(b->view()->widget()) == list->indexOfChild(tb));
+      CHECK(tb->isValid());
+      CHECK(ossia::contains(gone, id));
+    }
+#endif
+
     SECTION("The menus are in the header, their shortcuts still in the window")
     {
       REQUIRE(header.menuBar());
       CHECK(window->applicationMenuBar() == header.menuBar());
       REQUIRE(!header.menuBar()->actions().empty());
-      for(auto act : header.menuBar()->actions())
-        CHECK(window->actions().contains(act));
+      {
+        // Written in the bar or not, and not those of a widget that has not the focus
+        auto menu = header.menuBar()->actions().front()->menu();
+        REQUIRE(menu);
+        QAction everywhere, inWidget;
+        everywhere.setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::Key_F11});
+        inWidget.setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::Key_F12});
+        inWidget.setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        menu->addAction(&everywhere);
+        menu->addAction(&inWidget);
+        int pressed = 0, elsewhere = 0;
+        QObject::connect(&everywhere, &QAction::triggered, [&] { pressed++; });
+        QObject::connect(&inWidget, &QAction::triggered, [&] { elsewhere++; });
+        const auto size = window->size();
+        QLineEdit other{window};
+        other.show();
+        for(const int width : {1400, 700})
+        {
+          window->resize(width, 900);
+          score::test::settle();
+          window->activateWindow();
+          other.setFocus();
+          REQUIRE(score::test::wait_until([&] { return other.hasFocus(); }));
+          for(const int k : {Qt::Key_F11, Qt::Key_F12})
+            qt_sendShortcutOverrideEvent(
+                &other, 0, k, Qt::ControlModifier | Qt::AltModifier);
+          CHECK(pressed == (width == 1400 ? 1 : 2));
+          CHECK(elsewhere == 0);
+        }
+        window->resize(size);
+        score::test::settle();
+      }
       auto button = window->findChild<QToolButton*>("ApplicationMenuButton");
       REQUIRE(button);
       CHECK(button->isVisible());
