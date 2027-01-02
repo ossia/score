@@ -27,6 +27,7 @@ add_library(
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Spectrum.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Tuner.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Tuner.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Monitor/PitchTracker.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Monitor/SpectrumAnalysis.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Monitor/TextureLayers.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Ui/Monitor/TextureShapeMonitor.hpp"
@@ -46,10 +47,7 @@ add_library(
 )
 
 include("${3RDPARTY_FOLDER}/ebur128.cmake")
-if(NOT TARGET Gist)
-  include("${3RDPARTY_FOLDER}/gist.cmake")
-endif()
-target_link_libraries(score_plugin_ui PUBLIC score_plugin_avnd ebur128 Gist)
+target_link_libraries(score_plugin_ui PUBLIC score_plugin_avnd ebur128)
 score_register_license(libebur128 URL "https://github.com/jiixyj/libebur128" FILES "${3RDPARTY_FOLDER}/libebur128/COPYING" NOTICES "${3RDPARTY_FOLDER}/libebur128/ebur128/queue/sys/queue.h")
 
 setup_score_plugin(score_plugin_ui)

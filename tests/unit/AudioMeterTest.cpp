@@ -262,6 +262,7 @@ TEST_CASE("Audio meter: scales put the alignment level where each standard does"
 }
 
 #include <Ui/Monitor/SpectrumAnalysis.hpp>
+#include <Ui/Tuner.hpp>
 
 TEST_CASE("Spectrum: a full-scale sine reads 0 dBFS in any window", "[meters][spectrum]")
 {
@@ -318,6 +319,162 @@ TEST_CASE("Spectrum: third-octave centres and the fundamental of a tone", "[mete
   CHECK(std::string_view{ThirdOctave::labels[18]} == "1.25k");
   CHECK(std::string_view{ThirdOctave::labels[22]} == "3.15k");
   CHECK(std::string_view{ThirdOctave::labels[28]} == "12.5k");
+}
+
+namespace
+{
+// The second partial is strongest, as on a plucked bass string.
+std::vector<float> bassTone(double hz, double sr, std::size_t n)
+{
+  std::vector<float> x(n);
+  for(std::size_t i = 0; i < n; ++i)
+  {
+    const double t = 2. * std::numbers::pi * hz * i / sr;
+    x[i] = 0.02 * std::sin(t) + 0.1 * std::sin(2 * t) + 0.05 * std::sin(3 * t);
+  }
+  return x;
+}
+}
+
+TEST_CASE(
+    "Tuner: the five bass strings, even with a stronger second harmonic",
+    "[meters][tuner]")
+{
+  Ui::Monitor::PitchTracker pitch;
+  for(const double sr : {44100., 48000., 88200., 96000., 192000.})
+  {
+    for(const double hz : {30.2, 40.86, 55., 73.42, 98.})
+    {
+      CAPTURE(sr, hz);
+      const auto x = bassTone(hz, sr, Ui::Monitor::PitchTracker::frameSize(sr));
+      CHECK(pitch(x, sr) == Approx(hz).epsilon(0.001));
+    }
+  }
+}
+
+TEST_CASE(
+    "Tuner: an octave-low estimate cannot hold the next note down", "[meters][tuner]")
+{
+  Ui::Monitor::PitchTracker pitch;
+  const auto low = bassTone(36.72, rate, 4096);
+  const auto high = bassTone(73.44, rate, 4096);
+  REQUIRE(pitch(low, rate) == Approx(36.72).margin(0.05));
+  CHECK(pitch(high, rate) == Approx(73.44).margin(0.05));
+}
+
+TEST_CASE("Tuner: short periods, anti-aliasing and the upper limit", "[meters][tuner]")
+{
+  Ui::Monitor::PitchTracker pitch;
+  for(const double sr : {24000., 44100., 48000., 96000.})
+  {
+    for(const double hz : {442., 987.77, 1471., 1954.69})
+    {
+      CAPTURE(sr, hz);
+      const auto x = bassTone(hz, sr, pitch.frameSize(sr));
+      CHECK(pitch(x, sr) == Approx(hz).epsilon(0.001));
+      CHECK(pitch(x, sr, 400.) == 0.);
+    }
+  }
+  // Without the input filter this stronger partial aliases to 440 Hz.
+  auto x = bassTone(30.2, rate, pitch.frameSize(rate));
+  for(std::size_t i = 0; i < x.size(); ++i)
+    x[i] += 0.5 * std::sin(2. * std::numbers::pi * 15560. * i / rate);
+  CHECK(pitch(x, rate) == Approx(30.2).margin(0.03));
+}
+
+TEST_CASE(
+    "Tuner: no reading on silence, DC, noise or invalid samples", "[meters][tuner]")
+{
+  Ui::Monitor::PitchTracker pitch;
+  std::vector<float> x(pitch.frameSize(rate));
+  CHECK(pitch(x, rate) == 0.);
+  std::fill(x.begin(), x.end(), 0.5f);
+  CHECK(pitch(x, rate) == 0.);
+  uint32_t seed = 1;
+  for(auto& v : x)
+  {
+    seed = seed * 1664525u + 1013904223u;
+    v = (seed >> 8) / double(1 << 24) - 0.5;
+  }
+  CHECK(pitch(x, rate) == 0.);
+  x = bassTone(55., rate, x.size());
+  ossia::safe_set_nan(x[x.size() * 3 / 4]);
+  CHECK(pitch(x, rate) == 0.);
+  x = bassTone(55., rate, x.size());
+  for(auto& v : x)
+    v *= 1e-4f;
+  CHECK(pitch(x, rate) == 0.);
+}
+
+TEST_CASE("Tuner: live rate changes, stereo mix and signal loss", "[meters][tuner]")
+{
+  Ui::Tuner::Node node;
+  Ui::Tuner::Reading reading;
+  auto& ring = node.monitor->ring;
+  node.monitor->viewers = 1;
+  for(const int sr : {48000, 192000, 44100})
+  {
+    CAPTURE(sr);
+    node.prepare({.input_channels = 2, .frames = 256, .rate = double(sr)});
+    const auto size = Ui::Monitor::PitchTracker::frameSize(sr);
+    REQUIRE(size <= ring.capacity() / 2);
+    const auto tone = bassTone(30.2, sr, size);
+    std::vector<double> left(size), right(tone.begin(), tone.end());
+    double* channels[]{left.data(), right.data()};
+    node.inputs.audio.samples = channels;
+    node.inputs.audio.channels = 2;
+    node(32);
+    reading.refresh(ring);
+    CHECK(reading.frequency == 0.);
+    for(std::size_t i = 0; i < size; i += 256)
+    {
+      channels[0] = left.data() + i;
+      channels[1] = right.data() + i;
+      node(int(std::min<std::size_t>(256, size - i)));
+    }
+    reading.refresh(ring);
+    REQUIRE(reading.frequency == Approx(30.2).margin(0.03));
+    channels[0] = left.data();
+    channels[1] = right.data();
+    {
+      alloc_counter::scope counter;
+      node(32);
+      reading.refresh(ring);
+      CHECK(counter.allocations() == 0);
+    }
+  }
+  node.inputs.audio.channels = 0;
+  node(32);
+  reading.refresh(ring);
+  CHECK(reading.frequency == 0.);
+}
+
+TEST_CASE(
+    "Tuner: smooth small changes once per audio update, not across notes",
+    "[meters][tuner]")
+{
+  Process::SampleRing ring;
+  Ui::Tuner::Reading reading;
+  const auto feed = [&](double hz, int blocks) {
+    const auto x = sine(hz, 0.5, 0.1);
+    for(int i = 0; i < blocks; ++i)
+    {
+      ring.write(1, 480, [&](int) { return x.data() + i * 480; });
+      reading.refresh(ring);
+    }
+  };
+  feed(440., 10);
+  REQUIRE(reading.frequency == Approx(440.).margin(0.1));
+  feed(444., 9);
+  const double filtered = reading.frequency;
+  CHECK(filtered > 440.);
+  CHECK(filtered < 443.9);
+  reading.refresh(ring);
+  CHECK(reading.frequency == filtered);
+  feed(220., 9);
+  CHECK(reading.frequency == Approx(220.).margin(0.1));
+  feed(0., 9);
+  CHECK(reading.frequency == 0.);
 }
 
 TEST_CASE("Spectrum: bands narrower than a bin read the same level per Hz", "[meters][spectrum]")

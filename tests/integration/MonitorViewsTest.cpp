@@ -280,6 +280,56 @@ TEST_CASE("A double click on a monitoring view forgets what it shows", "[integra
   });
 }
 
+TEST_CASE(
+    "Tuner: a flat low B and a sharp low E move the needle either side of centre",
+    "[integration][ui][monitor][tuner]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Shown s{*doc, tunerUuid};
+    if(!s.proc)
+      SKIP("the ui plug-in is not built");
+    Ui::Tuner::Node node;
+    node.prepare({.input_channels = 1, .frames = 256, .rate = 48000.});
+    s.proc->setMonitor(node.monitor);
+    settle(80);
+    REQUIRE(node.monitor->watched());
+    double samples[256]{};
+    double* channel = samples;
+    node.inputs.audio.samples = &channel;
+    node.inputs.audio.channels = 1;
+    node(256);
+    settle(80);
+
+    for(const double hz : {30.2, 41.9})
+    {
+      CAPTURE(hz);
+      for(int block = 0; block < 20; ++block)
+      {
+        for(int i = 0; i < 256; ++i)
+        {
+          const double t = 2. * std::numbers::pi * hz * (block * 256 + i) / 48000.;
+          samples[i]
+              = 0.02 * std::sin(t) + 0.1 * std::sin(2 * t) + 0.05 * std::sin(3 * t);
+        }
+        node(256);
+      }
+      settle(80);
+      const auto img = s.render();
+      int needle = 0;
+      for(int y = img.height() / 2; y < img.height(); ++y)
+        for(int x = 0; x < img.width(); ++x)
+          if(img.pixel(x, y) == qRgb(235, 45, 40))
+            needle += x < img.width() / 2 ? -1 : 1;
+      if(hz < 35.)
+        CHECK(needle < 0);
+      else
+        CHECK(needle > 0);
+    }
+  });
+}
+
 TEST_CASE("A drop on a monitoring view goes to its node", "[integration][ui][monitor]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {

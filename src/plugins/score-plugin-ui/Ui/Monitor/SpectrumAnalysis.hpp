@@ -1,8 +1,6 @@
 #pragma once
 #include <ossia/audio/fft.hpp>
 
-#include <Yin.h>
-
 #include <QString>
 
 #include <Ui/Monitor/MidiText.hpp>
@@ -11,7 +9,6 @@
 #include <array>
 #include <cmath>
 #include <numbers>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -148,32 +145,6 @@ struct ThirdOctave
       "20",  "25",  "31.5", "40",   "50",   "63",  "80",    "100", "125", "160", "200",
       "250", "315", "400",  "500",  "630",  "800", "1k",    "1.25k", "1.6k", "2k", "2.5k",
       "3.15k", "4k", "5k",  "6.3k", "8k",   "10k", "12.5k", "16k", "20k"};
-};
-
-//! Fundamental frequency of a signal by YIN (the vendored Gist), or 0 when
-//! it has none. The lowest it finds is the rate over half the frame.
-class PitchTracker
-{
-public:
-  double operator()(std::span<const float> frame, double rate, double fmax = 2000.)
-  {
-    if(rate <= 0 || frame.size() < 64)
-      return 0.;
-    if(!m_yin || m_rate != rate)
-    {
-      m_yin.emplace(int(rate));
-      m_yin->setMaxFrequency(float(fmax));
-      m_rate = rate;
-    }
-    m_frame.assign(frame.begin(), frame.end());
-    const float f = m_yin->pitchYin(m_frame);
-    return f > 0.f ? double(f) : 0.;
-  }
-
-private:
-  std::optional<Yin<float>> m_yin;
-  std::vector<float> m_frame;
-  double m_rate{};
 };
 
 //! "A4", "C#3"
