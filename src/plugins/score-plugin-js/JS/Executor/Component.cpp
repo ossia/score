@@ -5,6 +5,7 @@
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include "CPUNode.hpp"
+#include "ExecTreeBuilder.hpp"
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
@@ -26,7 +27,17 @@
 
 #include <ossia/detail/logger.hpp>
 
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/model/ComponentUtils.hpp>
+
 #include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+
+#include <QTimer>
 
 #include <stdexcept>
 #include <utility>
@@ -78,7 +89,7 @@ Component::~Component() { }
 bool Component::startsChildren() const noexcept
 {
   // As the execution reads it from its own instance of the script. A script
-  // that renders always plays its children with it.
+  // that renders has no Self to start its children with.
   if(process().isGpu())
     return true;
   auto script = process().currentExecutionObject();
@@ -118,6 +129,11 @@ std::shared_ptr<ossia::graph_node> Component::makeNode(bool gpu)
   });
 
   // FIXME also process in this GPU
+  node->m_selfKey = score::IDocument::unsafe_path(element).toString();
+  node->m_awaitsTree = true;
+  node->m_heldDates.reserve(4);
+  node->m_edition = ctx.acquireEditionQueue();
+  node->m_gc = ctx.weakGCQueue();
   node->m_modelState = element.state();
   node->m_pathRoots = score::pathRoots(ctx.doc);
   node->m_forwardEdit = ExecutionEditor::forwarderFor(element);
@@ -144,6 +160,25 @@ std::shared_ptr<ossia::graph_node> Component::makeNode(bool gpu)
 void Component::lazy_init()
 {
   m_children->init();
+  ExecTreeBuilder::instance(system()).add(*this);
+}
+
+bool Component::readsTree() const noexcept
+{
+  return dynamic_cast<js_node*>(this->node.get());
+}
+
+void Component::sendTree(const std::shared_ptr<const ExecTree>& tree)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto node = std::dynamic_pointer_cast<js_node>(this->node);
+  if(!node)
+    return;
+  in_exec([node, tree, gcq = weak_gc]() mutable {
+    auto old = node->setTree(std::move(tree));
+    if(auto q = gcq.lock())
+      q->enqueue(Execution::gc(std::move(old)));
+  });
 }
 
 void Component::stop()
@@ -172,6 +207,7 @@ void Component::setPropagationTarget(const std::shared_ptr<ossia::graph_node>& t
 
 void Component::cleanup()
 {
+  ExecTreeBuilder::instance(system()).remove(*this);
   m_children->clear();
   system().setup.unregister_node({}, {}, m_childBus);
   m_childBus.reset();
@@ -592,25 +628,19 @@ Component::on_cpuScriptChange(const QString& script, Execution::Transaction& com
               [[maybe_unused]] auto impulse
               = qobject_cast<Process::FileChooserBase*>(ctrl))
           {
+            // The path depends on the document: found here, on its thread.
+            const auto locate = [&ctx = system().context().doc](const std::string& str) {
+              return score::locateFilePath(QString::fromStdString(str).trimmed(), ctx);
+            };
             connect(
                 ctrl, &Process::ControlInlet::valueChanged, this,
-                [&ctx = system().context().doc, node, idx](const ossia::value& val) {
+                [this, locate, node, idx](const ossia::value& val) {
               if(auto str = val.target<std::string>())
-              {
-                auto path
-                    = score::locateFilePath(QString::fromStdString(*str).trimmed(), ctx);
-                node->setControl(idx, path);
-              }
+                in_exec([node, idx, path = locate(*str)] { node->setControl(idx, path); });
             });
-            controlSetups.push_back(
-                [&ctx = system().context().doc, node, val = ctrl->value(), idx] {
-              if(auto str = val.target<std::string>())
-              {
-                auto path
-                    = score::locateFilePath(QString::fromStdString(*str).trimmed(), ctx);
-                node->setControl(idx, path);
-              }
-            });
+            if(auto v = ctrl->value(); auto str = v.target<std::string>())
+              controlSetups.push_back(
+                  [node, idx, path = locate(*str)] { node->setControl(idx, path); });
           }
           else
           {
