@@ -482,6 +482,9 @@ SoundComponent::SoundComponent(
     , m_recomputer{*this}
 {
   Media::SoundComponentSetup{}.construct(*this);
+  // Nothing else has the process yet
+  if(m_ossia_process)
+    loopUpdate()();
   connect(
       &element, &Media::Sound::ProcessModel::fileChanged, this,
       &SoundComponent::on_fileChanged);

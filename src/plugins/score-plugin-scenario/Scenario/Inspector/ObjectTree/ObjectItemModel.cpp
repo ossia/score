@@ -1,5 +1,7 @@
 #include "ObjectItemModel.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <State/MessageListSerialization.hpp>
 
 #include <Device/Node/NodeListMimeSerialization.hpp>
@@ -74,6 +76,22 @@ W_OBJECT_IMPL(Scenario::ObjectItemModel)
 namespace Scenario
 {
 
+namespace
+{
+//! The process whose parent is an interval or a state, above @p proc and the
+//! process hosts holding it.
+const Process::ProcessModel* outermostProcess(const Process::ProcessModel* proc)
+{
+  while(auto host = qobject_cast<const Process::ProcessModel*>(proc->parent()))
+  {
+    if(!host->asHost())
+      break;
+    proc = host;
+  }
+  return proc;
+}
+}
+
 ObjectItemModel::ObjectItemModel(const score::DocumentContext& ctx, QObject* parent)
     : QAbstractItemModel{parent}
     , m_ctx{ctx}
@@ -132,6 +150,7 @@ ObjectItemModel::rootsOf(const QList<const IdentifiedObjectAbstract*>& objs)
     }
     else if(auto proc = qobject_cast<const Process::ProcessModel*>(sel))
     {
+      proc = outermostProcess(proc);
       if(auto state = qobject_cast<Scenario::StateModel*>(proc->parent()))
       {
         Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*state);
@@ -199,7 +218,7 @@ void ObjectItemModel::followProcesses(const Processes& processes)
   processes.orderChanged.template connect<&ObjectItemModel::recompute<>>(*this);
 
   for(const auto& proc : processes)
-    m_aliveMap.insert(&proc, &proc);
+    watchProcess(proc);
 }
 
 ossia::hash_set<const QObject*> ObjectItemModel::nestedRoots(const QList<const QObject*>& roots)
@@ -278,6 +297,10 @@ void ObjectItemModel::Rows::add(const QObject& object, int parent)
   else if(auto st = qobject_cast<const Scenario::StateModel*>(&object))
   {
     addAll(st->stateProcesses);
+  }
+  else if(auto host = Process::asHost(&object))
+  {
+    addAll(host->childProcesses());
   }
 }
 
@@ -384,6 +407,13 @@ void ObjectItemModel::setupConnections()
       refreshLater();
     }));
   }
+}
+
+void ObjectItemModel::watchProcess(const Process::ProcessModel& proc)
+{
+  m_aliveMap.insert(&proc, &proc);
+  if(auto host = proc.asHost())
+    followProcesses(host->childProcesses());
 }
 
 void ObjectItemModel::cleanConnections()

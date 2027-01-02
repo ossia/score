@@ -50,6 +50,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Schematic.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/GenericProcessFactory.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Process.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessHost.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessFlags.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessComponent.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessMetadata.hpp"
@@ -125,6 +126,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Inspector/ProcessInspectorWidgetDelegate.hpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/DocumentPlugin.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/DragPicture.hpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Automatable/AutomatableFactory.hpp"
 
@@ -236,6 +238,7 @@ set(PROCESS_SRCS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ExecutionSetup.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ExecutionAction.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/DragPicture.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Inspector/ProcessInspectorWidgetDelegateFactory.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Inspector/ProcessInspectorWidgetDelegate.cpp"

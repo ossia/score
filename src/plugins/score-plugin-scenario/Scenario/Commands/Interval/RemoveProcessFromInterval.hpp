@@ -56,12 +56,24 @@ class RemoveProcessAndKeepLinked final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(
       CommandFactoryName(), RemoveProcessAndKeepLinked, "Remove process from chain")
+public:
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    const SoloMuteScope solos{ctx};
+    AggregateCommand::undo(ctx);
+  }
 };
 
 class RemoveMultipleProcessesFromInterval final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(
       CommandFactoryName(), RemoveMultipleProcessesFromInterval, "Remove processes")
+public:
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    const SoloMuteScope solos{ctx};
+    AggregateCommand::undo(ctx);
+  }
 };
 }
 }

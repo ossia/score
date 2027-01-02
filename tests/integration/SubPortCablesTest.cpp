@@ -6,13 +6,13 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <JS/Commands/EditScript.hpp>
 #include <JS/JSProcessModel.hpp>
-#include <Nodal/Commands.hpp>
 #include <Nodal/Process.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -109,9 +109,8 @@ TEST_CASE(
   inDocument([](const auto&, Patch& p, Process::Port& lfo) {
     auto& graph = p.add<Nodal::Model>();
     auto& other = p.add<Nodal::Model>();
-    p.submit(new Nodal::CreateNode{
-        other, QPointF{}, UuidKey<Process::ProcessModel>::fromString(lfo_uuid), {},
-        Id<Process::ProcessModel>{1}});
+    p.submit(new Scenario::Command::AddChildProcess{
+        other, UuidKey<Process::ProcessModel>::fromString(lfo_uuid), {}, QPointF{}});
 
     p.connect(100, lfo, *p.audioOut(graph).gainInlet);
     p.connect(101, lfo, *p.audioOut(graph).panInlet);
@@ -193,7 +192,7 @@ TEST_CASE("The cables of an outlet are those of its gain too", "[integration][ca
     CHECK(Dataflow::saveCables({&out}, p.ctx).size() == 2);
     CHECK(Dataflow::saveCables({&out, out.gainInlet.get(), &lfo}, p.ctx).size() == 2);
     CHECK(Dataflow::saveCables({out.gainInlet.get()}, p.ctx).size() == 1);
-    CHECK(Dataflow::saveCables({&graph}, p.ctx).size() == 2);
+    CHECK(Dataflow::saveOwnCables(graph, p.ctx).size() == 2);
 
     const auto saved = Dataflow::saveCables({&out}, p.ctx);
     Dataflow::removeCables(saved, p.ctx);
